@@ -1,6 +1,6 @@
 # Guardmail
 
-[![smithery badge](https://smithery.ai/badge/afluffysquirrel/mail-guard)](https://smithery.ai/servers/afluffysquirrel/mail-guard)
+[![smithery badge](https://smithery.ai/badge/aldred/guard-mail)](https://smithery.ai/servers/aldred/guard-mail)
 
 ![Logo](https://github.com/christopher-aldred/GuardMail/blob/main/cropped_text_logo.png?raw=true)
 
