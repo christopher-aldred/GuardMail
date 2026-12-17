@@ -1,3 +1,4 @@
+import type { ScanState } from '@guardmail/shared';
 import { SecurityBadge } from './SecurityBadge';
 
 interface Props {
@@ -12,7 +13,7 @@ interface Props {
     bodyHtml?: string;
     createdAt: string;
     status?: string;
-    scanResults?: { id: string; scanner: string; passed: boolean; riskScore: number; details: string; scannedAt: string }[];
+    scanResults?: { id: string; scanner: string; state?: ScanState; passed: boolean; riskScore: number; details: string; scannedAt: string }[];
     attachments?: { id: string; filename: string; mimeType: string; size: number }[];
   };
   onDelete?: () => void;
@@ -52,7 +53,7 @@ export function EmailDetail({ email, onDelete, onMoveToInbox }: Props) {
           <div className="flex flex-wrap gap-2">
             {(email.scanResults ?? []).map((s) => (
               <div key={s.id} className="flex flex-col gap-1">
-                <SecurityBadge passed={s.passed} riskScore={s.riskScore} scanner={s.scanner} />
+                <SecurityBadge state={s.state} passed={s.passed} riskScore={s.riskScore} scanner={s.scanner} />
                 <span className="text-xs text-gray-500">{s.details}</span>
               </div>
             ))}

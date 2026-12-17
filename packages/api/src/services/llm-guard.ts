@@ -2,7 +2,7 @@
  * LLM Guard HTTP client.
  *
  * Calls the standalone Python FastAPI service (docker/llm-guard).
- * Implements retry with exponential backoff and graceful degradation.
+ * Implements retry with exponential backoff and a fail-closed pending result.
  */
 import 'dotenv/config';
 import type { LlmGuardScanResponse, ScanResult } from '@guardmail/shared';
@@ -14,6 +14,8 @@ const REQUEST_TIMEOUT_MS = Number(process.env.LLM_GUARD_TIMEOUT_MS ?? 60_000);
 
 export interface LlmGuardOutcome {
   passed: boolean;
+  pending?: boolean;
+  disabled?: boolean;
   riskScore: number; // 0..1
   details: string;
   sanitizedText: string;
@@ -35,25 +37,32 @@ async function postJson(path: string, body: unknown): Promise<LlmGuardScanRespon
     if (!res.ok) {
       throw new Error(`LLM Guard ${path} returned ${res.status}`);
     }
-    return (await res.json()) as LlmGuardScanResponse;
+    const data = await res.json() as LlmGuardScanResponse;
+    // Reject incomplete, empty and internally inconsistent success replies.
+    if (typeof data.is_valid !== 'boolean' || !Array.isArray(data.scanners_used) ||
+        !data.scanners_used.includes('PromptInjection') ||
+        !data.scanners_used.every(name => typeof data.results?.[name] === 'boolean' &&
+          Number.isFinite(data.risk_scores?.[name])) ||
+        data.is_valid !== Object.values(data.results).every(value => value === true)) {
+      throw new Error('Invalid LLM Guard response');
+    }
+    return data;
   } finally {
     clearTimeout(timer);
   }
 }
 
 async function withRetry<T>(fn: () => Promise<T>): Promise<T | null> {
-  let lastErr: unknown;
   for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
     try {
       return await fn();
-    } catch (err) {
-      lastErr = err;
+    } catch {
       if (attempt < MAX_RETRIES - 1) {
         await new Promise((r) => setTimeout(r, BACKOFF_MS * 2 ** attempt));
       }
     }
   }
-  console.warn('[llm-guard] All retries exhausted:', lastErr);
+  console.warn('[llm-guard] All retries exhausted');
   return null;
 }
 
@@ -74,8 +83,9 @@ function toOutcome(res: LlmGuardScanResponse): LlmGuardOutcome {
   };
 }
 
-const GRACEFUL: LlmGuardOutcome = {
-  passed: true,
+const PENDING: LlmGuardOutcome = {
+  passed: false,
+  pending: true,
   riskScore: 0,
   details: 'LLM Guard unavailable — scan pending',
   sanitizedText: '',
@@ -96,7 +106,7 @@ export const llmGuardClient = {
 
   async scanEmailBody(body: string): Promise<LlmGuardOutcome> {
     const res = await withRetry(() => postJson('/scan/prompt', { text: body }));
-    if (!res) return { ...GRACEFUL, sanitizedText: body };
+    if (!res) return { ...PENDING, sanitizedText: body };
     return toOutcome(res);
   },
 
@@ -128,7 +138,7 @@ export const llmGuardClient = {
     });
 
     const res = await withRetry(() => postJson('/scan/prompt', { text: emailJson }));
-    if (!res) return { ...GRACEFUL, sanitizedText: emailJson };
+    if (!res) return { ...PENDING, sanitizedText: emailJson };
     const outcome = toOutcome(res);
     return {
       ...outcome,
@@ -141,7 +151,7 @@ export const llmGuardClient = {
 
   async scanAttachmentText(text: string): Promise<LlmGuardOutcome> {
     const res = await withRetry(() => postJson('/scan/attachment', { text }));
-    if (!res) return { ...GRACEFUL, details: 'LLM Guard unavailable — attachment scan pending', sanitizedText: text };
+    if (!res) return { ...PENDING, details: 'LLM Guard unavailable — attachment scan pending', sanitizedText: text };
     return toOutcome(res);
   },
 };
@@ -155,6 +165,7 @@ export function toScanResult(
     emailId,
     scanner: 'llm-guard',
     passed: outcome.passed,
+    state: outcome.disabled ? 'disabled' : outcome.pending ? 'pending' : outcome.passed ? 'clean' : 'failed',
     riskScore: outcome.riskScore,
     details: outcome.details,
     scannedAt: new Date(),

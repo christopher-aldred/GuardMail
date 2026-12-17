@@ -14,10 +14,8 @@
  *     — Public (no auth header), but gated by the signed token minted
  *       above. Validates `exp` has not elapsed and the HMAC signature
  *       matches, then streams the attachment bytes (Base64-decoded from
- *       the stored `content` column). When the bytes were not captured
- *       (metadata-only inbound row) but a Resend `download_url` was
- *       stored, redirects to it so the agent can still fetch the file
- *       while that URL is valid.
+ *       the stored `content` column). Both mint and redemption require
+ *       captured bytes and a completed clean security scan.
  *
  * Signed URLs let an LLM agent (or a human it shares the link with)
  * fetch attachment bytes over plain HTTP without having to attach an
@@ -27,10 +25,10 @@
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import type { ApiResponse } from '@guardmail/shared';
+import { isEmailScanned, shouldRedactForMcp, type ApiResponse } from '@guardmail/shared';
 import type { AuthEnv } from '../middleware/auth';
 import { requireAuthOrApiKey } from '../middleware/auth';
-import { attachmentRepository, emailRepository } from '../db';
+import { attachmentRepository, emailRepository, scanResultRepository } from '../db';
 
 export const attachmentRoutes = new Hono<AuthEnv>();
 
@@ -92,6 +90,22 @@ function safeFilename(name: string): string {
   return clean;
 }
 
+async function downloadable(id: string, userId?: string) {
+  const att = await attachmentRepository.findById(id);
+  if (!att || att.content == null) throw new HTTPException(404, { message: 'Attachment unavailable' });
+  const email = await emailRepository.findById(att.emailId);
+  if (!email || (userId !== undefined && email.userId !== userId)) {
+    throw new HTTPException(404, { message: 'Attachment unavailable' });
+  }
+  const scans = await scanResultRepository.listByEmail(email.id);
+  const attachments = await attachmentRepository.listMetadata([email.id]);
+  if (!attachments.some(a => a.id === att.id) || !isEmailScanned(email, scans, attachments) ||
+      shouldRedactForMcp(email, scans)) {
+    throw new HTTPException(403, { message: 'Attachment requires a clean security scan' });
+  }
+  return { ...att, content: att.content };
+}
+
 // ---------------------------------------------------------------------------
 // POST /:id/download-url  — mint a short-lived signed download URL
 // ---------------------------------------------------------------------------
@@ -102,15 +116,7 @@ attachmentRoutes.post('/:id/download-url', async (c) => {
   const auth = c.get('auth');
   const id = c.req.param('id');
 
-  const att = await attachmentRepository.findById(id);
-  if (!att) throw new HTTPException(404, { message: 'Attachment not found' });
-
-  // Ownership: the attachment's email must belong to the caller.
-  const email = await emailRepository.findById(att.emailId);
-  if (!email || email.userId !== auth.user.id) {
-    // Treat unknown / foreign attachments as 404 to avoid leaking existence.
-    throw new HTTPException(404, { message: 'Attachment not found' });
-  }
+  const att = await downloadable(id, auth.user.id);
 
   const exp = Math.floor(Date.now() / 1000) + URL_TTL_SECONDS;
   const sig = sign(id, String(exp));
@@ -151,39 +157,16 @@ attachmentRoutes.get('/:id/download', async (c) => {
     throw new HTTPException(403, { message: 'Invalid signature' });
   }
 
-  const att = await attachmentRepository.findById(id);
-  if (!att) throw new HTTPException(404, { message: 'Attachment not found' });
-
-  // Prefer the captured bytes (Base64) so we serve a stable copy that
-  // does not depend on a third-party signed URL expiring.
-  if (att.content) {
-    let bytes: Buffer;
-    try {
-      bytes = Buffer.from(att.content, 'base64');
-    } catch {
-      throw new HTTPException(500, { message: 'Attachment content is corrupted' });
-    }
-    const headers = new Headers();
-    headers.set('Content-Type', att.mimeType || 'application/octet-stream');
-    headers.set(
-      'Content-Disposition',
-      `attachment; filename="${safeFilename(att.filename)}"`,
-    );
-    headers.set('Content-Length', String(bytes.length));
-    // Short-lived by nature; discourage intermediary caching.
-    headers.set('Cache-Control', 'private, no-store');
-    return new Response(bytes, { headers });
+  const att = await downloadable(id);
+  const bytes = Buffer.from(att.content, 'base64');
+  if (bytes.length !== att.size || bytes.toString('base64') !== att.content) {
+    throw new HTTPException(500, { message: 'Attachment content is corrupted' });
   }
-
-  // No captured bytes — fall back to a stored Resend download_url, which
-  // is itself a short-lived signed URL (~1h). Redirect rather than proxy
-  // so we don't stream large files through the API process.
-  if (att.storagePath && /^https?:\/\//i.test(att.storagePath)) {
-    return c.redirect(att.storagePath, 302);
-  }
-
-  throw new HTTPException(404, {
-    message:
-      'Attachment content is not available (only metadata was captured at receive time).',
-  });
+  const headers = new Headers();
+  headers.set('Content-Type', att.mimeType || 'application/octet-stream');
+  headers.set('X-Content-Type-Options', 'nosniff');
+  headers.set('Content-Disposition', `attachment; filename="${safeFilename(att.filename)}"`);
+  headers.set('Content-Length', String(bytes.length));
+  headers.set('Cache-Control', 'private, no-store');
+  return new Response(bytes, { headers });
 });

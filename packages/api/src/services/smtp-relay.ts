@@ -1,8 +1,7 @@
 /**
  * Outbound email delivery via Resend HTTP API.
  *
- * Configure with SMTP_HOST / SMTP_USER / SMTP_PASS env vars.
- * If SMTP_HOST is not set, delivery is skipped (emails are stored but not sent).
+ * SMTP_PASS contains the Resend credential.
  */
 
 const RESEND_API_URL = 'https://api.resend.com/emails';
@@ -20,10 +19,11 @@ export interface SendOptions {
   text?: string;
   html?: string;
   inReplyTo?: string;
+  idempotencyKey?: string;
   attachments?: ResendAttachment[];
 }
 
-export async function deliverEmail(opts: SendOptions): Promise<{ delivered: boolean; messageId?: string; error?: string }> {
+export async function deliverEmail(opts: SendOptions): Promise<{ delivered: boolean; messageId?: string; error?: string; retryable?: boolean }> {
   const apiKey = process.env.SMTP_PASS;
   if (!apiKey) {
     console.log('[smtp-relay] No SMTP_PASS configured — email stored but not delivered');
@@ -36,9 +36,11 @@ export async function deliverEmail(opts: SendOptions): Promise<{ delivered: bool
   try {
     const res = await fetch(RESEND_API_URL, {
       method: 'POST',
+      signal: AbortSignal.timeout(30_000),
       headers: {
         'authorization': `Bearer ${apiKey}`,
         'content-type': 'application/json',
+        ...(opts.idempotencyKey ? { 'Idempotency-Key': opts.idempotencyKey } : {}),
       },
       body: JSON.stringify({
         from,
@@ -54,18 +56,21 @@ export async function deliverEmail(opts: SendOptions): Promise<{ delivered: bool
       }),
     });
 
-    const data = await res.json().catch(() => ({})) as { id?: string; message?: string };
-
     if (!res.ok) {
-      console.error(`[smtp-relay] Resend API error ${res.status}:`, data.message ?? data);
-      return { delivered: false, error: data.message ?? `Resend API returned ${res.status}` };
+      console.warn(`[smtp-relay] Resend API returned ${res.status}`);
+      return {
+        delivered: false,
+        error: `Resend API returned ${res.status}`,
+        retryable: [408, 409, 429].includes(res.status) || res.status >= 500,
+      };
     }
 
-    console.log(`[smtp-relay] Delivered via Resend: ${data.id} (from: ${from})`);
+    const data = await res.json() as { id?: string };
+    if (!data.id) return { delivered: false, retryable: true, error: 'Missing delivery confirmation' };
     return { delivered: true, messageId: data.id };
-  } catch (err) {
-    console.error('[smtp-relay] Delivery failed:', err);
-    return { delivered: false, error: err instanceof Error ? err.message : 'Unknown error' };
+  } catch {
+    console.warn('[smtp-relay] Delivery confirmation unavailable');
+    return { delivered: false, retryable: true, error: 'Delivery confirmation unavailable' };
   }
 }
 

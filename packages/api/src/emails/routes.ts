@@ -18,22 +18,14 @@ import {
   attachmentRepository,
 } from '../db';
 import { sendEmailSchema } from '../auth/schemas';
-import { emailQueue } from '../services/email-queue';
 import { isSmtpConfigured } from '../services/smtp-relay';
 
 export const emailRoutes = new Hono<AuthEnv>();
 
-/**
- * Strip the Base64 `content` field from attachment rows before
- * returning them to any client (web UI or MCP). The bytes are only
- * needed server-side for ClamAV scanning and outbound re-attachment —
- * exposing them over the API would leak potentially large / sensitive
- * payloads and is never required by a client.
- */
-function stripAttachmentContent<A extends { content?: string | null }>(
-  atts: A[],
-): Omit<A, 'content'>[] {
-  return atts.map(({ content: _content, ...rest }) => rest);
+// Keep internal provider identifiers, headers and processing data private.
+function publicEmail(row: NonNullable<Awaited<ReturnType<typeof emailRepository.findById>>>) {
+  const { id, userId, from, to, subject, body, bodyHtml, status, threadId, inReplyTo, createdAt, readAt } = row;
+  return { id, userId, from, to, subject, body, bodyHtml, status, threadId, inReplyTo, createdAt, readAt };
 }
 
 // ---------------------------------------------------------------------------
@@ -83,15 +75,14 @@ async function buildListResponse(
   const rows = await emailRepository.listByUserStatus(auth.user.id, status, limit, offset);
   const scans = await scanResultRepository.listByEmails(rows.map((r) => r.id));
   const scansByEmail = new Map<string, typeof scans>();
-  const countByEmail = new Map<string, number>();
+
   for (const s of scans) {
     if (!scansByEmail.has(s.emailId)) scansByEmail.set(s.emailId, []);
     scansByEmail.get(s.emailId)!.push(s);
-    countByEmail.set(s.emailId, (countByEmail.get(s.emailId) ?? 0) + 1);
   }
 
   let data = rows.map((r) => ({
-    ...r,
+    ...publicEmail(r),
     scanResults: scansByEmail.get(r.id) ?? [],
   }));
 
@@ -100,16 +91,20 @@ async function buildListResponse(
     // email whose scan has not completed (holding status OR no persisted
     // scan results). Subject/sender are scanned too, so the whole record
     // is withheld rather than just the body.
-    data = data.filter(
-      (r) => isEmailScanned(r, countByEmail.get(r.id) ?? 0),
-    );
+    const metadata = await attachmentRepository.listMetadata(rows.map(r => r.id));
+    const byEmail = new Map<string, typeof metadata>();
+    for (const att of metadata) {
+      if (!byEmail.has(att.emailId)) byEmail.set(att.emailId, []);
+      byEmail.get(att.emailId)!.push(att);
+    }
+    data = data.filter(r => isEmailScanned(r, r.scanResults, byEmail.get(r.id)));
     // Quarantined emails were flagged by LLM Guard / ClamAV and therefore
     // carry a prompt-injection (or other LLM-threat) payload in the
     // subject/body/html. Redact those fields before exposing to an MCP
     // consumer so the payload cannot enter the agent's context window.
     // Metadata (sender, date, scan verdict, risk score) is preserved.
     data = data.map((r) =>
-      shouldRedactForMcp(r, r.scanResults as { scanner: string; passed: boolean }[])
+      shouldRedactForMcp(r, r.scanResults)
         ? redactQuarantinedForMcp(r)
         : r,
     );
@@ -194,12 +189,10 @@ emailRoutes.get('/:id', async (c) => {
   if (email.userId !== auth.user.id) throw new HTTPException(403, { message: 'Forbidden' });
 
   const scans = await scanResultRepository.listByEmail(email.id);
-  const rawAttachments = await attachmentRepository.listByEmail(email.id);
-  // Never expose attachment bytes over the API.
-  const attachments = stripAttachmentContent(rawAttachments);
+  const attachments = await attachmentRepository.listMetadata([email.id]);
 
   // MCP consumers must never receive unscanned email content.
-  if (auth.isApiKey && !isEmailScanned(email, scans.length)) {
+  if (auth.isApiKey && !isEmailScanned(email, scans, attachments)) {
     throw new HTTPException(403, {
       message:
         'Email is still being scanned and is not yet available. Please try again once scanning completes.',
@@ -211,11 +204,10 @@ emailRoutes.get('/:id', async (c) => {
   // agent legitimately needs (sender, date, scan verdict, risk score) is
   // preserved so the user can still see *that* an email was quarantined
   // and why, without reading the injection itself.
-  const payload =
-    auth.isApiKey && shouldRedactForMcp(email, scans as { scanner: string; passed: boolean }[])
-      ? redactQuarantinedForMcp(email)
-      : email;
-  const data = { ...payload, scanResults: scans, attachments };
+  const payload = { ...publicEmail(email), scanResults: scans, attachments };
+  const data = auth.isApiKey && shouldRedactForMcp(email, scans)
+    ? redactQuarantinedForMcp(payload)
+    : payload;
   const body: ApiResponse<typeof data> = { success: true, data };
   return c.json(body);
 });
@@ -259,7 +251,10 @@ emailRoutes.post('/:id/move-to-inbox', async (c) => {
   }
 
   const updated = await emailRepository.updateStatus(email.id, 'inbox');
-  const body: ApiResponse<typeof updated> = { success: true, data: updated };
+  // A release is not a new security verdict. Never return the raw row to an agent.
+  if (!updated) throw new HTTPException(404, { message: 'Email not found' });
+  const data = auth.isApiKey ? { id: updated.id, status: updated.status } : publicEmail(updated);
+  const body: ApiResponse<typeof data> = { success: true, data };
   return c.json(body);
 });
 
@@ -318,37 +313,8 @@ emailRoutes.post('/send', async (c) => {
     status: 'pending',
     inReplyTo,
     threadId: inReplyTo ?? uuid(),
+    attachments,
   });
-
-  // Persist outbound attachments (Base64) so ClamAV can scan the
-  // content before delivery and Resend can re-attach the clean files.
-  if (attachments && attachments.length > 0) {
-    for (const att of attachments) {
-      await attachmentRepository.create({
-        emailId: email!.id,
-        filename: att.filename,
-        mimeType: att.mimeType,
-        size: att.size,
-        storagePath: '',
-        content: att.content,
-      });
-    }
-  }
-
-  // Enqueue for background processing (LLM Guard scan + spam filter + delivery).
-  await emailQueue.enqueue({
-    emailId: email!.id,
-    userId: auth.user.id,
-    receivedAt: new Date(),
-    source: 'api',
-  });
-
-  // For local/inline testing, process immediately if no worker is running.
-  if (process.env.EMAIL_INLINE_PROCESS === '1') {
-    import('../services/email-processor').then((m) =>
-      m.processEmail(email!.id).catch((e: unknown) => console.error('[send] inline process failed:', e)),
-    );
-  }
 
   const body2: ApiResponse<{ id: string; status: string; smtpConfigured: boolean }> = {
     success: true,

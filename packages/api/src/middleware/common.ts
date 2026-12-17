@@ -40,7 +40,7 @@ export function errorHandler(err: Error, c: Context) {
     };
     return c.json(body, res.status as 400);
   }
-  console.error('[error] Unhandled:', err);
+  console.error('[error] Unhandled request failure');
   const body: ApiResponse<never> = {
     success: false,
     error: { code: 'INTERNAL', message: 'Internal server error' },
@@ -103,4 +103,11 @@ export async function rateLimitMiddleware(c: Context, next: Next) {
   }
   bucket.tokens -= 1;
   await next();
+}
+// URLs can include signed download tokens and path parameters. Keep only
+// operational metrics, including for requests that miss a route entirely.
+export async function requestLogger(c: Context, next: Next) {
+  const start = Date.now();
+  await next();
+  console.log('[api]', c.req.method, c.res.status, Date.now() - start, 'ms');
 }

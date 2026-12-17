@@ -75,6 +75,7 @@ export interface ForwardableEmail {
   subject: string;
   body: string;
   bodyHtml?: string;
+  idempotencyKey?: string;
 }
 
 /**
@@ -121,14 +122,8 @@ export async function forwardToAdmin(
     subject,
     text,
     html: htmlBody,
-    inReplyTo: undefined,
+    idempotencyKey: email.idempotencyKey,
   });
-
-  if (result.delivered) {
-    console.log(`[admin-forward] Forwarded email to ${email.to.join(', ')} → ${adminEmail}`);
-  } else {
-    console.warn(`[admin-forward] Failed to forward to ${adminEmail}: ${result.error}`);
-  }
 
   return { forwarded: result.delivered, error: result.error };
 }

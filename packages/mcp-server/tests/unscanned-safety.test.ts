@@ -336,3 +336,21 @@ describe('MCP quarantine redaction — resources', () => {
     }
   });
 });
+
+describe('MCP scanner outages', () => {
+  it('withholds list, resource and detail content until successful rescan', async () => {
+    const mail = {
+      ...safeInbox[0]!,
+      scanResults: [{ scanner: 'llm-guard', passed: false, state: 'pending' }],
+    };
+    const client = makeMockClient([mail], [], []);
+    const read = () => Promise.all([
+      tools.find(t => t.name === 'list_inbox')!.handler(client, {}),
+      tools.find(t => t.name === 'get_email')!.handler(client, { emailId: mail.id }),
+      resources.find(r => r.uri === 'guardmail://inbox')!.read(client),
+    ]);
+    for (const result of await read()) expect(result).not.toContain(mail.body);
+    mail.scanResults = [{ scanner: 'llm-guard', passed: true, state: 'clean' }];
+    for (const result of await read()) expect(result).toContain(mail.body);
+  });
+});

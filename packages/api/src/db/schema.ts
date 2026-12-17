@@ -130,15 +130,22 @@ export const emails = pgTable(
     status: emailStatusEnum('status').notNull().default('inbox'),
     threadId: uuid('thread_id'),
     inReplyTo: uuid('in_reply_to'),
+    processAfter: timestamp('process_after', { withTimezone: true }).notNull().defaultNow(),
+    processingAttempts: integer('processing_attempts').notNull().default(0),
     createdAt: timestamp('created_at', { withTimezone: true })
       .defaultNow()
       .notNull(),
     readAt: timestamp('read_at', { withTimezone: true }),
+    externalMessageId: text('external_message_id'),
+    providerId: text('provider_id'),
   },
   (t) => ({
     userStatusIdx: index('emails_user_status_idx').on(t.userId, t.status),
+    workIdx: index('emails_work_idx').on(t.status, t.processAfter),
     threadIdx: index('emails_thread_idx').on(t.threadId),
     createdIdx: index('emails_created_idx').on(t.createdAt),
+    providerRecipientIdx: uniqueIndex('emails_provider_recipient_idx').on(t.userId, t.providerId),
+    parentLookupIdx: index('emails_parent_lookup_idx').on(t.userId, t.externalMessageId),
   }),
 );
 
@@ -201,6 +208,7 @@ export const scanResults = pgTable(
     }),
     scanner: scannerNameEnum('scanner').notNull(),
     passed: boolean('passed').notNull(),
+    state: text('state').$type<import('@guardmail/shared').ScanState>(),
     riskScore: real('risk_score').notNull(),
     details: text('details').notNull().default(''),
     scannerVersion: varchar('scanner_version', { length: 32 }),

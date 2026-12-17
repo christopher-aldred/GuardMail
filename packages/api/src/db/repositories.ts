@@ -359,34 +359,72 @@ export const userRepository = {
 // Emails
 // ---------------------------------------------------------------------------
 
+type EmailAttachment = Pick<typeof schema.attachments.$inferInsert,
+  'filename' | 'mimeType' | 'size' | 'storagePath' | 'content'>;
+
+interface MailContent {
+  from: string;
+  subject: string;
+  body: string;
+  bodyHtml?: string;
+  attachments?: EmailAttachment[];
+}
+
+async function saveAttachments(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  emailId: string,
+  attachments?: EmailAttachment[],
+) {
+  if (!attachments?.length) return;
+  await tx.insert(schema.attachments).values(attachments.map(att => ({ ...att, emailId })));
+}
+
 export const emailRepository = {
-  async create(input: {
+  async create(input: MailContent & {
     userId: string;
-    from: string;
     to: string[];
-    subject: string;
-    body: string;
-    bodyHtml?: string;
     status: EmailStatus;
     threadId?: string;
     inReplyTo?: string;
   }) {
-    const [row] = await db
-      .insert(schema.emails)
-      .values({
-        id: uuid(),
-        userId: input.userId,
-        from: input.from,
-        to: input.to,
-        subject: input.subject,
-        body: input.body,
-        bodyHtml: input.bodyHtml,
-        status: input.status,
-        threadId: input.threadId,
-        inReplyTo: input.inReplyTo,
-      })
-      .returning();
-    return row;
+    const { attachments, ...message } = input;
+    return db.transaction(async tx => {
+      const [row] = await tx.insert(schema.emails).values({ ...message, id: uuid() }).returning();
+      await saveAttachments(tx, row.id, attachments);
+      return row;
+    });
+  },
+
+  // Make the entire local delivery visible to workers in one commit. A retry
+  // can safely overlap another delivery of the same provider event.
+  async receive(input: MailContent & {
+    recipients: Array<{ userId: string; address: string }>;
+    providerId?: string;
+    externalMessageId?: string;
+    replyToMessageId?: string;
+  }) {
+    const { attachments, recipients, replyToMessageId, ...message } = input;
+    return db.transaction(async tx => {
+      const created = [];
+      // Consistent insert order prevents deadlocks between concurrent retries.
+      for (const { userId, address } of [...recipients].sort((a, b) => a.userId.localeCompare(b.userId))) {
+        const [parent] = replyToMessageId ? await tx
+          .select({ id: schema.emails.id, threadId: schema.emails.threadId })
+          .from(schema.emails)
+          .where(and(eq(schema.emails.userId, userId), eq(schema.emails.externalMessageId, replyToMessageId)))
+          .orderBy(desc(schema.emails.createdAt))
+          .limit(1) : [];
+        const [row] = await tx.insert(schema.emails).values({
+          ...message, userId, to: [address], status: 'scanning',
+          inReplyTo: parent?.id, threadId: parent?.threadId ?? uuid(),
+        }).onConflictDoNothing({ target: [schema.emails.userId, schema.emails.providerId] })
+          .returning({ id: schema.emails.id });
+        if (!row) continue;
+        await saveAttachments(tx, row.id, attachments);
+        created.push({ emailId: row.id, recipient: address });
+      }
+      return created;
+    });
   },
 
   async findById(id: string) {
@@ -545,6 +583,7 @@ export const scanResultRepository = {
     emailId: string;
     attachmentId?: string;
     scanner: ScannerName;
+    state?: import('@guardmail/shared').ScanState;
     passed: boolean;
     riskScore: number;
     details: string;
@@ -557,6 +596,7 @@ export const scanResultRepository = {
         emailId: input.emailId,
         attachmentId: input.attachmentId,
         scanner: input.scanner,
+        state: input.state ?? (input.passed ? 'clean' : 'failed'),
         passed: input.passed,
         riskScore: input.riskScore,
         details: input.details,
@@ -588,6 +628,14 @@ export const scanResultRepository = {
 // ---------------------------------------------------------------------------
 
 export const attachmentRepository = {
+  // Allowlist public metadata. Never select provider URLs or bytes for clients.
+  async listMetadata(emailIds: string[]) {
+    if (!emailIds.length) return [];
+    const { id, emailId, filename, mimeType, size, createdAt } = schema.attachments;
+    return db.select({ id, emailId, filename, mimeType, size, createdAt })
+      .from(schema.attachments).where(inArray(emailId, emailIds));
+  },
+
   async create(input: {
     emailId: string;
     filename: string;

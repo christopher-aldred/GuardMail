@@ -11,23 +11,20 @@
  * MCP consumer. The list helpers below drop/redact any email whose
  * security scan has not completed.
  */
-import { isEmailScanned, shouldRedactForMcp, redactQuarantinedForMcp, type EmailStatus } from '@guardmail/shared';
+import { isEmailScanned, shouldRedactForMcp, redactQuarantinedForMcp, type EmailStatus, type ScanEvidence } from '@guardmail/shared';
 import type { ApiClient } from '../api-client';
 
 type EmailLike = {
   status?: string;
-  scanResults?: unknown[];
+  scanResults?: ScanEvidence[];
+  attachments?: { id: string }[];
 };
-
-function scanCount(e: EmailLike): number {
-  return Array.isArray(e.scanResults) ? e.scanResults.length : 0;
-}
 
 function filterUnscannedList(emails: unknown): unknown {
   if (!Array.isArray(emails)) return emails;
   // NEVER expose unscanned email content to an MCP consumer.
   return (emails as EmailLike[]).filter((e) =>
-    isEmailScanned(e as { status: EmailStatus }, scanCount(e)),
+    isEmailScanned(e as { status: EmailStatus }, e.scanResults, e.attachments),
   );
 }
 

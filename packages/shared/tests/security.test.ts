@@ -9,23 +9,32 @@ import {
 } from '../src';
 
 describe('isEmailScanned', () => {
+  const scans = [{ scanner: 'llm-guard', passed: true }];
+
+  it('requires a complete LLM Guard verdict and no unresolved security checks', () => {
+    const inbox = { status: 'inbox' as const };
+    expect(isEmailScanned(inbox, [{ scanner: 'spam-filter', passed: true }])).toBe(false);
+    expect(isEmailScanned(inbox, [...scans, { scanner: 'clamav', passed: false, state: 'pending' }])).toBe(false);
+    expect(isEmailScanned(inbox, [{ ...scans[0]!, details: 'LLM Guard unavailable — scan pending' }])).toBe(false);
+    expect(isEmailScanned(inbox, [{ ...scans[0]!, state: 'disabled' }])).toBe(false);
+  });
   it('returns false for holding/pending statuses', () => {
-    expect(isEmailScanned({ status: 'scanning' }, 0)).toBe(false);
-    expect(isEmailScanned({ status: 'pending' }, 0)).toBe(false);
+    expect(isEmailScanned({ status: 'scanning' }, [])).toBe(false);
+    expect(isEmailScanned({ status: 'pending' }, [])).toBe(false);
     // Even if scan results somehow exist, a holding status is not safe.
-    expect(isEmailScanned({ status: 'scanning' }, 3)).toBe(false);
+    expect(isEmailScanned({ status: 'scanning' }, scans)).toBe(false);
   });
 
   it('returns false for a terminal status with zero scan results', () => {
-    expect(isEmailScanned({ status: 'inbox' }, 0)).toBe(false);
-    expect(isEmailScanned({ status: 'quarantine' }, 0)).toBe(false);
+    expect(isEmailScanned({ status: 'inbox' }, [])).toBe(false);
+    expect(isEmailScanned({ status: 'quarantine' }, [])).toBe(false);
   });
 
   it('returns true only for a terminal status WITH scan results', () => {
-    expect(isEmailScanned({ status: 'inbox' }, 1)).toBe(true);
-    expect(isEmailScanned({ status: 'spam' }, 2)).toBe(true);
-    expect(isEmailScanned({ status: 'quarantine' }, 1)).toBe(true);
-    expect(isEmailScanned({ status: 'sent' }, 1)).toBe(true);
+    expect(isEmailScanned({ status: 'inbox' }, scans)).toBe(true);
+    expect(isEmailScanned({ status: 'spam' }, scans)).toBe(true);
+    expect(isEmailScanned({ status: 'quarantine' }, scans)).toBe(true);
+    expect(isEmailScanned({ status: 'sent' }, scans)).toBe(true);
   });
 
   it('UNSCANNED_STATUSES contains exactly the holding statuses', () => {

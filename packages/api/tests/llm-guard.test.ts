@@ -12,6 +12,7 @@ describe('llmGuardClient', () => {
   afterEach(() => {
     global.fetch = originalFetch;
     jest.restoreAllMocks();
+    jest.useRealTimers();
   });
 
   it('returns passed=true on a clean scan', async () => {
@@ -44,11 +45,14 @@ describe('llmGuardClient', () => {
     expect(out.riskScore).toBeCloseTo(0.95);
   });
 
-  it('gracefully degrades when the service is unreachable', async () => {
-    global.fetch = jest.fn().mockRejectedValue(new Error('ECONNREFUSED'));
-    const out = await llmGuardClient.scanEmailBody('hi');
-    // Should still pass (degraded) but flag scan pending.
-    expect(out.passed).toBe(true);
-    expect(out.details).toContain('scan pending');
+  it.each(['outage', 'invalid response'])('fails closed during %s', async failure => {
+    jest.useFakeTimers();
+    global.fetch = failure === 'outage'
+      ? jest.fn().mockRejectedValue(new Error('ECONNREFUSED'))
+      : jest.fn().mockResolvedValue(okResponse({ is_valid: true, scanners_used: [] }));
+    const outcome = llmGuardClient.scanEmailBody('hi');
+    await jest.runAllTimersAsync();
+    expect(await outcome).toMatchObject({ passed: false, pending: true });
+    expect(global.fetch).toHaveBeenCalledTimes(3);
   });
 });

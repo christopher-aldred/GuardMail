@@ -11,7 +11,7 @@
  */
 import 'dotenv/config';
 import { SMTPServer, type SMTPServerDataStream, type SMTPServerSession } from 'smtp-server';
-import { simpleParser, type ParsedMail, type AddressObject } from 'mailparser';
+import { simpleParser, type ParsedMail } from 'mailparser';
 
 const API_URL = process.env.API_URL ?? 'http://localhost:3000';
 const INTERNAL_KEY = process.env.INTERNAL_API_KEY ?? '';
@@ -25,13 +25,14 @@ async function deliverToApi(mail: {
   body: string;
   bodyHtml?: string;
   messageId?: string;
-  attachments: Array<{
+  inReplyTo?: string;
+  attachments?: Array<{
     filename: string;
     mimeType: string;
     size: number;
     content: string; // Base64
   }>;
-}): Promise<{ created: unknown[]; rejected: string[] }> {
+}): Promise<{ created: unknown[]; rejected: string[]; forwarded?: string[] }> {
   const res = await fetch(`${API_URL}/api/inbound`, {
     method: 'POST',
     headers: {
@@ -42,7 +43,7 @@ async function deliverToApi(mail: {
   });
   const json = (await res.json().catch(() => ({}))) as {
     success?: boolean;
-    data?: { created: unknown[]; rejected: string[] };
+    data?: { created: unknown[]; rejected: string[]; forwarded?: string[] };
     error?: { message?: string };
   };
   if (!res.ok || !json.success) {
@@ -51,24 +52,27 @@ async function deliverToApi(mail: {
   return json.data!;
 }
 
-async function handleData(stream: SMTPServerDataStream, _session: SMTPServerSession, callback: (err?: Error | null | undefined, message?: string | undefined) => void) {
+// smtp-server reads responseCode from the error object, not the message.
+function smtpError(responseCode: number, message: string) {
+  return Object.assign(new Error(message), { responseCode });
+}
+
+export async function handleData(stream: SMTPServerDataStream, session: SMTPServerSession, callback: (err?: Error | null | undefined, message?: string | undefined) => void) {
   let mail: ParsedMail;
   try {
     mail = await simpleParser(stream);
-  } catch (err) {
-    console.error('[smtp] parse failed:', err);
-    return callback(err instanceof Error ? err : new Error('parse failed'));
+  } catch {
+    console.error('[smtp] parse failed');
+    return callback(smtpError(451, '4.3.0 Message parsing failed'));
   }
 
   const from = mail.from?.value?.[0]?.address ?? '';
-  const to = (mail.to ? (Array.isArray(mail.to) ? mail.to : [mail.to]) : [])
-    .flatMap((g: AddressObject) => g.value ?? [])
-    .map((v: { address?: string }) => v.address ?? '')
-    .filter(Boolean);
+  // Visible headers may omit blind copies and list other mailboxes.
+  const to = [...new Set(session.envelope.rcptTo.map(rcpt => rcpt.address.toLowerCase()))];
 
   if (!from || to.length === 0) {
     console.warn('[smtp] rejecting message with missing from/to');
-    return callback(new Error('553 5.1.3 Missing sender or recipient'));
+    return callback(smtpError(553, '5.1.3 Missing sender or recipient'));
   }
 
   // Forward parsed attachments as Base64 so the API can hand them to
@@ -89,18 +93,19 @@ async function handleData(stream: SMTPServerDataStream, _session: SMTPServerSess
       body: mail.text ?? '',
       bodyHtml: mail.html ? (typeof mail.html === 'string' ? mail.html : undefined) : undefined,
       messageId: mail.messageId,
+      inReplyTo: mail.inReplyTo,
       attachments,
     });
     console.log(`[smtp] delivered ${result.created.length} email(s), rejected ${result.rejected.length}`);
     // If every recipient was rejected, signal a permanent failure.
-    if (result.created.length === 0) {
-      return callback(new Error('550 5.1.1 No such user here'));
+    if (!result.created.length && !result.forwarded?.length) {
+      return callback(smtpError(550, '5.7.1 No accepted recipients'));
     }
     callback();
-  } catch (err) {
-    console.error('[smtp] deliver failed:', err);
+  } catch {
+    console.error('[smtp] deliver failed');
     // 451 = temporary failure; remote MTA should retry.
-    callback(new Error('451 4.3.0 Local delivery temporarily failed'));
+    callback(smtpError(451, '4.3.0 Local delivery temporarily failed'));
   }
 }
 

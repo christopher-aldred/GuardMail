@@ -329,7 +329,11 @@ export type EmailPublic = Omit<Email, "userId">;
 
 export type ScannerName = "llm-guard" | "clamav" | "spam-filter";
 
+export type ScanState = "clean" | "failed" | "pending" | "disabled";
+
 export interface ScanResult {
+	attachmentId?: string;
+	state?: ScanState;
 	id: string;
 	emailId: string;
 	scanner: ScannerName;
@@ -359,7 +363,6 @@ export interface Attachment {
 	filename: string;
 	mimeType: string;
 	size: number; // bytes
-	storagePath: string; // Path/key in object storage
 	scanResult?: ScanResult;
 	createdAt: Date;
 }
@@ -535,22 +538,37 @@ export const UNSCANNED_STATUSES: ReadonlySet<EmailStatus> = new Set([
 	"pending",
 ]);
 
+export interface ScanEvidence {
+	scanner: string;
+	passed: boolean;
+	state?: ScanState | null;
+	details?: string;
+	attachmentId?: string | null;
+}
+
 /**
- * An email is considered "scanned" (safe to expose to an MCP consumer)
- * only when:
- *   1. Its status is NOT one of the holding/pending statuses, AND
- *   2. It has at least one persisted scan result.
- *
- * The scan-result check is defense-in-depth: the email processor writes
- * scan results *before* flipping the status to a terminal one, so a
- * scanned status should always carry results — but we verify anyway.
+ * A terminal status alone cannot prove scanning completed. A failed
+ * security check allows only redacted metadata. Pending or intentionally
+ * disabled checks expose nothing, including after a manual release.
  */
 export function isEmailScanned(
 	email: { status: EmailStatus },
-	scanResultCount: number,
+	scans?: ScanEvidence[],
+	attachments: { id: string }[] = [],
 ): boolean {
-	if (UNSCANNED_STATUSES.has(email.status)) return false;
-	return scanResultCount > 0;
+	if (!["inbox", "sent", "spam", "quarantine"].includes(email.status)) return false;
+	if (!Array.isArray(scans) || !scans.some(s => s?.scanner === "llm-guard")) return false;
+	if (attachments.some(att => !scans.some(s =>
+		s?.scanner === "clamav" && s.attachmentId === att.id
+	))) return false;
+	return scans.every(s => {
+		if (!s || typeof s.passed !== "boolean") return false;
+		if (s.scanner === "spam-filter") return true;
+		if (s.scanner !== "llm-guard" && s.scanner !== "clamav") return false;
+		// Also recognize historical responses from pre-migration API servers.
+		if (s.state == null) return !/unavailable|pending|skipped|disabled/i.test(s.details ?? "");
+		return s.state === (s.passed ? "clean" : "failed");
+	});
 }
 
 /**
@@ -589,6 +607,7 @@ export function redactQuarantinedForMcp<
 >(email: T): T {
 	return {
 		...email,
+		...("attachments" in email ? { attachments: [] } : {}),
 		subject: "[Quarantined by LLM Guard — content withheld]",
 		body: "[Content withheld: email quarantined by LLM Guard security scan.]",
 		bodyHtml: null,
