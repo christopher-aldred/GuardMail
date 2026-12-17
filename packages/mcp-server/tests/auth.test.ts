@@ -1,115 +1,169 @@
-/**
- * Tests for MCP server authentication.
- *
- * Verifies that:
- *   1. The x-api-key header middleware normalises to Authorization: Bearer
- *   2. verifyAccessToken returns AuthInfo with a far-future expiresAt
- *   3. verifyAccessToken throws for invalid API keys
- *   4. verifyApiKey calls the correct API endpoint (/api/auth/verify-key)
- */
-import { apiKeyHeaderMiddleware } from '../src/api-key-middleware';
-import { oauthProvider } from '../src/auth-provider';
+import { createHash, randomBytes } from 'node:crypto';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { createHttpApp } from '../src/http-server';
+import Redis from 'ioredis';
+import { redisStore, type OAuthStore } from '../src/oauth-store';
 
-// Mock global fetch
-const mockFetch = jest.fn() as jest.MockedFunction<typeof fetch>;
-global.fetch = mockFetch;
+const records = new Map<string, string>();
+// Opt in with a disposable Redis database to exercise the deployed Lua CAS.
+const redis = process.env.MCP_TEST_REDIS_URL ? new Redis(process.env.MCP_TEST_REDIS_URL, {
+  maxRetriesPerRequest: 1,
+  keyPrefix: 'test:' + randomBytes(12).toString('hex') + ':',
+}) : undefined;
+const store: OAuthStore = redis ? redisStore(redis) : {
+  async get(k) { return records.get(k) ?? null; },
+  async put(k, v) { records.set(k, v); },
+  async replace(k, prev, next) {
+    if (records.get(k) !== prev) return false;
+    if (next) records.set(k, next);
+    else records.delete(k);
+    return true;
+  },
+};
+const request = global.fetch;
+const origin = process.env.MCP_PUBLIC_URL ?? `http://localhost:${process.env.MCP_PORT ?? 3001}`;
+const resource = new URL('/mcp', origin).href;
+const redirect_uri = 'https://client.example/callback';
+const verifier = randomBytes(32).toString('base64url');
+const challenge = createHash('sha256').update(verifier).digest('base64url');
+const session = 'header.' + Buffer.from(JSON.stringify({
+  exp: Math.floor(Date.now() / 1000) + 86400, mcpScope: 'mail.read',
+})).toString('base64url') + '.signature';
 
-// Helper: create a minimal Express-like request object
-function mockReq(headers: Record<string, string | undefined>) {
-  return {
-    headers: { ...headers } as Record<string, string>,
-  } as any;
+let server: Server;
+let url: string;
+const priorMode = process.env.MCP_READ_ONLY;
+const priorLegacy = process.env.MCP_ALLOW_API_KEY;
+function start() {
+  server = createHttpApp(store).listen(0);
+  url = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
 }
 
-function mockRes() {
-  return {} as any;
-}
-
-describe('apiKeyHeaderMiddleware', () => {
-  it('converts x-api-key to Authorization: Bearer', () => {
-    const req = mockReq({ 'x-api-key': 'test-key-123' });
-    const next = jest.fn();
-    apiKeyHeaderMiddleware(req, mockRes(), next);
-    expect(req.headers.authorization).toBe('Bearer test-key-123');
-    expect(next).toHaveBeenCalled();
-  });
-
-  it('does not overwrite an existing Authorization header', () => {
-    const req = mockReq({ 'x-api-key': 'test-key-123', authorization: 'Bearer existing-token' });
-    const next = jest.fn();
-    apiKeyHeaderMiddleware(req, mockRes(), next);
-    expect(req.headers.authorization).toBe('Bearer existing-token');
-    expect(next).toHaveBeenCalled();
-  });
-
-  it('passes through when no x-api-key header is present', () => {
-    const req = mockReq({ authorization: 'Bearer existing-token' });
-    const next = jest.fn();
-    apiKeyHeaderMiddleware(req, mockRes(), next);
-    expect(req.headers.authorization).toBe('Bearer existing-token');
-    expect(next).toHaveBeenCalled();
-  });
-
-  it('passes through when no auth headers are present', () => {
-    const req = mockReq({});
-    const next = jest.fn();
-    apiKeyHeaderMiddleware(req, mockRes(), next);
-    expect(req.headers.authorization).toBeUndefined();
-    expect(next).toHaveBeenCalled();
+beforeAll(() => {
+  process.env.MCP_READ_ONLY = 'true';
+  process.env.MCP_ALLOW_API_KEY = 'true';
+  start();
+  jest.spyOn(global, 'fetch').mockImplementation(async (input, init) => {
+    if (String(input).includes('/api/emails/inbox?')) {
+      expect(init?.headers).toMatchObject({ authorization: 'Bearer ' + session });
+      return Response.json({ success: true, data: [] });
+    }
+    expect(String(input)).toMatch(/\/api\/auth\/login$/);
+    expect(init?.headers).toMatchObject({ 'x-guardmail-mcp-scope': 'mail.read' });
+    return Response.json({ data: { token: session } });
   });
 });
+afterEach(() => { if (jest.isMockFunction(Date.now)) Date.now.mockRestore(); });
+afterAll(() => {
+  jest.restoreAllMocks();
+  server.close();
+  redis?.disconnect();
+  if (priorMode === undefined) delete process.env.MCP_READ_ONLY;
+  else process.env.MCP_READ_ONLY = priorMode;
+  if (priorLegacy === undefined) delete process.env.MCP_ALLOW_API_KEY;
+  else process.env.MCP_ALLOW_API_KEY = priorLegacy;
+});
 
-describe('oauthProvider.verifyAccessToken', () => {
-  beforeEach(() => {
-    mockFetch.mockReset();
+function form(path: string, fields: Record<string, string>) {
+  return request(url + path, {
+    method: 'POST', body: new URLSearchParams(fields), headers: { origin }, redirect: 'manual',
   });
-
-  it('returns AuthInfo with a far-future expiresAt for a valid API key', async () => {
-    // Simulate a successful API key verification
-    mockFetch.mockResolvedValue({ ok: true } as Response);
-
-    const authInfo = await oauthProvider.verifyAccessToken('valid-api-key');
-
-    expect(authInfo.token).toBe('valid-api-key');
-    expect(authInfo.clientId).toBe('guardmail-user');
-    expect(authInfo.scopes).toEqual(['mail']);
-    // expiresAt must be a number (seconds since epoch) in the far future
-    expect(typeof authInfo.expiresAt).toBe('number');
-    expect(authInfo.expiresAt!).toBeGreaterThan(Math.floor(Date.now() / 1000) + 365 * 24 * 60 * 60);
+}
+async function register() {
+  const r = await request(url + '/register', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ client_name: '<Client>', redirect_uris: [redirect_uri], token_endpoint_auth_method: 'none' }),
   });
+  expect(r.status).toBe(201);
+  return (await r.json()).client_id as string;
+}
+function fields(client_id: string) {
+  return { client_id, redirect_uri, resource, response_type: 'code', code_challenge: challenge,
+    code_challenge_method: 'S256', scope: 'mail.read', state: 'request-state' };
+}
+async function authorize(client_id: string) {
+  const r = await form('/authorize', { ...fields(client_id), username: 'demo', password: 'demo-password' });
+  expect(r.status).toBe(303);
+  const location = new URL(r.headers.get('location')!);
+  expect(location.searchParams.get('state')).toBe('request-state');
+  return { client_id, code: location.searchParams.get('code')!, code_verifier: verifier,
+    grant_type: 'authorization_code', redirect_uri, resource };
+}
+function access(token: string) {
+  return request(url + '/mcp', { method: 'DELETE', headers: { authorization: 'Bearer ' + token } });
+}
 
-  it('throws for an invalid API key', async () => {
-    // Simulate a failed API key verification (401 from API)
-    mockFetch.mockResolvedValue({ ok: false } as Response);
+it('requires browser consent, escapes client names and rejects static credentials in read-only mode', async () => {
+  const client = await register();
+  const page = await request(url + '/authorize?' + new URLSearchParams({ ...fields(client), api_key: 'ignored' }));
+  expect(await page.text()).toContain('&lt;Client&gt;');
+  expect((await access('old-api-key')).status).toBe(401);
+  expect((await request(url + '/mcp', { method: 'DELETE', headers: { 'x-api-key': 'old-key' } })).status).toBe(401);
+  expect((await (await request(url + '/.well-known/oauth-protected-resource/mcp')).json()).resource).toBe(resource);
+});
 
-    await expect(oauthProvider.verifyAccessToken('invalid-key')).rejects.toThrow(
-      'Invalid access token',
-    );
+it('binds a single-use code to S256, client, redirect URI, resource and scope', async () => {
+  const client = await register();
+  const grant = await authorize(client);
+  for (const patch of [{ client_id: await register() }, { redirect_uri: redirect_uri + '/elsewhere' },
+    { resource: 'https://other.example/mcp' }, { code_verifier: 'incorrect' }]) {
+    expect((await form('/token', { ...grant, ...patch })).status).toBe(400);
+  }
+  const exchanges = await Promise.all([form('/token', grant), form('/token', grant)]);
+  expect(exchanges.map(r => r.status).sort()).toEqual([200, 400]);
+  const tokens = await exchanges.find(r => r.ok)!.json();
+  expect(tokens).toMatchObject({ expires_in: 900, scope: 'mail.read' });
+  expect(JSON.stringify(tokens)).not.toContain(session);
+  expect((await access(tokens.access_token)).status).toBe(204);
+});
+
+it('uses the delegated JWT only on the backend leg of a tool call', async () => {
+  const tokens = await (await form('/token', await authorize(await register()))).json();
+  const response = await request(url + '/mcp', {
+    method: 'POST',
+    headers: {
+      authorization: 'Bearer ' + tokens.access_token,
+      accept: 'application/json, text/event-stream',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({
+      jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_inbox', arguments: {} },
+    }),
   });
+  const body = await response.text();
+  expect(response.status).toBe(200);
+  expect(body).toContain('"isError":false');
+  expect(body).not.toContain(session);
+});
 
-  it('calls /api/auth/verify-key endpoint (not /api/settings/api-key)', async () => {
-    mockFetch.mockResolvedValue({ ok: true } as Response);
+it('persists across app restarts and isolates rotation, revocation and reconnect by client', async () => {
+  const a = await register();
+  const b = await register();
+  const first = await (await form('/token', await authorize(a))).json();
+  const second = await (await form('/token', await authorize(b))).json();
+  server.close();
+  start();
+  const refresh = { client_id: a, grant_type: 'refresh_token', refresh_token: first.refresh_token };
+  expect((await form('/token', { ...refresh, scope: 'mail' })).status).toBe(400);
+  expect((await form('/token', { ...refresh, client_id: b })).status).toBe(400);
+  const rotated = await (await form('/token', refresh)).json();
+  expect((await form('/token', refresh)).status).toBe(400);
+  expect((await access(first.access_token)).status).toBe(401);
+  await form('/revoke', { client_id: b, token: rotated.access_token });
+  expect((await access(rotated.access_token)).status).toBe(204);
+  expect((await form('/revoke', { client_id: a, token: rotated.refresh_token })).status).toBe(200);
+  expect((await access(rotated.access_token)).status).toBe(401);
+  expect((await access(second.access_token)).status).toBe(204);
+  expect((await form('/token', await authorize(a))).status).toBe(200);
+});
 
-    await oauthProvider.verifyAccessToken('some-key');
-
-    expect(mockFetch).toHaveBeenCalledTimes(1);
-    const calledUrl = mockFetch.mock.calls[0][0];
-    expect(calledUrl).toContain('/api/auth/verify-key');
-    expect(calledUrl).not.toContain('/api/settings/api-key');
-  });
-
-  it('passes the API key as x-api-key header to the verify endpoint', async () => {
-    mockFetch.mockResolvedValue({ ok: true } as Response);
-
-    await oauthProvider.verifyAccessToken('my-special-key');
-
-    const callInit = mockFetch.mock.calls[0][1] as RequestInit;
-    expect((callInit.headers as Record<string, string>)['x-api-key']).toBe('my-special-key');
-  });
-
-  it('handles network errors gracefully (returns rejection)', async () => {
-    mockFetch.mockRejectedValue(new Error('Network error'));
-
-    await expect(oauthProvider.verifyAccessToken('any-key')).rejects.toThrow();
-  });
+it('expires codes and access tokens even when Redis has not evicted the record yet', async () => {
+  const client = await register();
+  const tokens = await (await form('/token', await authorize(client))).json();
+  const pending = await authorize(client);
+  const time = Date.now();
+  jest.spyOn(Date, 'now').mockReturnValue(time + 901000);
+  expect((await form('/token', pending)).status).toBe(400);
+  expect((await access(tokens.access_token)).status).toBe(401);
 });

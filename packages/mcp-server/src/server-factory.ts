@@ -20,7 +20,7 @@ import {
   ReadResourceRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 import { ApiClient } from './api-client';
-import { tools } from './tools';
+import { tools, readOnlyTools } from './tools';
 import { resources } from './resources';
 
 export interface BuildServerOptions {
@@ -35,22 +35,17 @@ export interface BuildServerOptions {
   missingKeyMessage?: string;
 }
 
-function findTool(name: string) {
-  return tools.find((t) => t.name === name);
-}
-function findResource(uri: string) {
-  return resources.find((r) => r.uri === uri);
-}
-
 export function buildMcpServer(opts: BuildServerOptions): Server {
   const { client, missingKeyMessage } = opts;
+  const restricted = process.env.MCP_READ_ONLY === 'true';
+  const availableTools = restricted ? readOnlyTools : tools;
   const server = new Server(
     { name: 'guardmail-mcp', version: '1.0.0' },
-    { capabilities: { tools: {}, resources: {} } },
+    { capabilities: restricted ? { tools: {} } : { tools: {}, resources: {} } },
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: tools.map((t) => ({
+    tools: availableTools.map((t) => ({
       name: t.name,
       title: t.title,
       description: t.description,
@@ -64,11 +59,11 @@ export function buildMcpServer(opts: BuildServerOptions): Server {
     if (missingKeyMessage) {
       return { content: [{ type: 'text' as const, text: missingKeyMessage }] };
     }
-    const tool = findTool(request.params.name);
+    const tool = availableTools.find(t => t.name === request.params.name);
     if (!tool) {
       return { content: [{ type: 'text', text: `Unknown tool: ${request.params.name}` }], isError: true };
     }
-    const text = await tool.handler(client, request.params.arguments);
+    const text = await tool.handler(client, request.params.arguments ?? {});
     const parsed = JSON.parse(text) as { success: boolean; data?: unknown; error?: unknown };
     // Return both a human-readable text block and a structuredContent
     // payload so clients that rely on outputSchema can consume the result
@@ -93,6 +88,8 @@ export function buildMcpServer(opts: BuildServerOptions): Server {
     };
   });
 
+  if (restricted) return server;
+
   server.setRequestHandler(ListResourcesRequestSchema, async () => ({
     resources: resources.map((r) => ({
       uri: r.uri,
@@ -114,7 +111,7 @@ export function buildMcpServer(opts: BuildServerOptions): Server {
         ],
       };
     }
-    const resource = findResource(request.params.uri);
+    const resource = resources.find(r => r.uri === request.params.uri);
     if (!resource) {
       throw new Error(`Unknown resource: ${request.params.uri}`);
     }

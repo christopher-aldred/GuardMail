@@ -1,285 +1,225 @@
-/**
- * Simple OAuth server provider for AI Guard Mail MCP.
- *
- * The user's Guardmail API key doubles as the OAuth access token.
- * The authorization flow presents a form where the user pastes their
- * API key; a successful key produces an authorization code that is
- * exchanged for the same key as the access token.
- */
-import { randomUUID, randomBytes } from 'node:crypto';
-import type { Response } from 'express';
-import type {
-  OAuthServerProvider,
-  AuthorizationParams,
-} from '@modelcontextprotocol/sdk/server/auth/provider.js';
-import type {
-  OAuthClientInformationFull,
-  OAuthTokens,
-  OAuthTokenRevocationRequest,
-} from '@modelcontextprotocol/sdk/shared/auth.js';
-import type {
-  OAuthRegisteredClientsStore,
-} from '@modelcontextprotocol/sdk/server/auth/clients.js';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import type { AuthorizationParams, OAuthServerProvider } from '@modelcontextprotocol/sdk/server/auth/provider.js';
+import type { OAuthClientInformationFull, OAuthTokens } from '@modelcontextprotocol/sdk/shared/auth.js';
 import type { AuthInfo } from '@modelcontextprotocol/sdk/server/auth/types.js';
+import {
+  InvalidGrantError, InvalidScopeError, InvalidTargetError, InvalidTokenError, InvalidClientMetadataError,
+} from '@modelcontextprotocol/sdk/server/auth/errors.js';
+import type { OAuthStore } from './oauth-store';
 
-// ---------------------------------------------------------------------------
-// In-memory stores (sufficient for a single-instance MCP server)
-// ---------------------------------------------------------------------------
+const now = () => Math.floor(Date.now() / 1000);
+const random = () => randomBytes(32).toString('base64url');
+const digest = (input: string) => createHash('sha256').update(input).digest('base64url');
+const CODE_TTL = 300;
+const ACCESS_TTL = 900;
 
-interface StoredCode {
+interface Grant {
   clientId: string;
-  codeChallenge: string;
-  redirectUri: string;
-  apiKey: string;
-  scopes: string[];
-  expiresAt: number;
+  scope: string;
+  resource: string;
+  // A restricted backend session. Never return this value over OAuth or
+  // attach it to AuthInfo, which is passed to MCP request handlers.
+  session: string;
+  expires: number;
+  code?: { hash: string; challenge: string; redirectUri: string; expires: number };
+  tokens?: { accessHash: string; refreshHash: string; accessExpires: number };
 }
 
-const clients = new Map<string, OAuthClientInformationFull>();
-const codes = new Map<string, StoredCode>();
+async function login(username: string, password: string, scope: string) {
+  const origin = process.env.API_URL ?? 'http://localhost:3000';
+  const response = await fetch(`${origin}/api/auth/login`, {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
+    headers: { 'content-type': 'application/json', 'x-guardmail-mcp-scope': scope },
+    body: JSON.stringify({ username, password }),
+  });
+  if (!response.ok) return;
+  const data = await response.json() as { data?: { token?: string } };
+  const session = data.data?.token;
+  if (!session) return;
+  // The API verifies the signature on every request. Refuse an old API
+  // deployment that ignored the scope header and issued a web session.
+  const claims = JSON.parse(Buffer.from(session.split('.')[1], 'base64url').toString());
+  if (claims.mcpScope !== scope || !Number.isSafeInteger(claims.exp) || claims.exp <= now()) return;
+  return { session, expires: claims.exp as number };
+}
 
-const CODE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const sessions = new WeakMap<AuthInfo, string>();
+export function backendSession(auth: AuthInfo) {
+  const session = sessions.get(auth);
+  if (!session) throw new InvalidTokenError('Missing delegated session');
+  return session;
+}
 
-// ---------------------------------------------------------------------------
-// API key verification — calls the API server to validate the key
-// ---------------------------------------------------------------------------
+export function createOAuthProvider(store: OAuthStore, resource: URL, scope: 'mail' | 'mail.read'): OAuthServerProvider {
+  const prefix = `guardmail:oauth:${digest(resource.href)}:`;
+  const clientKey = (id: string) => prefix + 'client:' + digest(id);
+  const grantKey = (id: string) => prefix + 'grant:' + id;
 
-const API_URL = process.env.API_URL ?? 'http://localhost:3000';
-
-async function verifyApiKey(apiKey: string): Promise<boolean> {
-  try {
-    const res = await fetch(`${API_URL}/api/auth/verify-key`, {
-      headers: { 'x-api-key': apiKey },
-    });
-    return res.ok;
-  } catch {
-    return false;
+  function checkTarget(target?: URL, scopes?: string[]) {
+    if (target && target.href !== resource.href) throw new InvalidTargetError('Unexpected MCP resource');
+    if (scopes?.length && (scopes.length !== 1 || scopes[0] !== scope)) {
+      throw new InvalidScopeError('Unsupported mail permissions');
+    }
   }
-}
 
-// ---------------------------------------------------------------------------
-// Clients store — open dynamic registration
-// ---------------------------------------------------------------------------
+  async function lookup(token: string) {
+    if (!/^[\w-]{43}\.[\w-]{43}$/.test(token)) return;
+    const id = token.split('.')[0];
+    const raw = await store.get(grantKey(id));
+    if (!raw) return;
+    const grant: Grant = JSON.parse(raw);
+    if (grant.resource !== resource.href || grant.scope !== scope || grant.expires <= now()) return;
+    return { id, raw, grant };
+  }
 
-const clientsStore: OAuthRegisteredClientsStore = {
-  getClient(clientId: string) {
-    return clients.get(clientId);
-  },
-  registerClient(client: Omit<OAuthClientInformationFull, 'client_id' | 'client_id_issued_at'>) {
-    const full: OAuthClientInformationFull = {
-      ...client,
-      client_id: randomUUID(),
-      client_id_issued_at: Date.now(),
-    };
-    clients.set(full.client_id, full);
-    return full;
-  },
-};
+  async function codeFor(client: OAuthClientInformationFull, code: string) {
+    const record = await lookup(code);
+    const pending = record?.grant.code;
+    if (!record || !pending || pending.expires <= now() || pending.hash !== digest(code)
+      || record.grant.clientId !== client.client_id) throw new InvalidGrantError('Invalid or expired code');
+    return { record, pending };
+  }
 
-// ---------------------------------------------------------------------------
-// OAuth provider implementation
-// ---------------------------------------------------------------------------
+  async function issue(record: { id: string; raw: string; grant: Grant }): Promise<OAuthTokens> {
+    const { id, raw, grant } = record;
+    const access = id + '.' + random();
+    const refresh = id + '.' + random();
+    const remaining = grant.expires - now();
+    if (remaining <= 0) throw new InvalidGrantError('Session expired');
+    const lifetime = Math.min(ACCESS_TTL, remaining);
+    delete grant.code;
+    grant.tokens = { accessHash: digest(access), refreshHash: digest(refresh), accessExpires: now() + lifetime };
+    if (!await store.replace(grantKey(id), raw, JSON.stringify(grant), remaining)) {
+      throw new InvalidGrantError('Grant was revoked or already used');
+    }
+    return { access_token: access, refresh_token: refresh, expires_in: lifetime, token_type: 'Bearer', scope };
+  }
 
-export const oauthProvider: OAuthServerProvider = {
-  get clientsStore() {
-    return clientsStore;
-  },
+  return {
+    clientsStore: {
+      async getClient(id) {
+        const raw = await store.get(clientKey(id));
+        return raw ? JSON.parse(raw) : undefined;
+      },
+      async registerClient(client) {
+        for (const uri of client.redirect_uris) {
+          const url = new URL(uri);
+          const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+          if (url.hash || url.username || url.password ||
+              !(url.protocol === 'https:' || (loopback && url.protocol === 'http:'))) {
+            throw new InvalidClientMetadataError('Use HTTPS or a loopback redirect URI');
+          }
+        }
+        const full = { ...client, client_id: randomUUID(), client_id_issued_at: now() };
+        await store.put(clientKey(full.client_id), JSON.stringify(full));
+        return full;
+      },
+    },
 
-  /**
-   * Renders a simple HTML form asking the user to paste their API key.
-   * On submit, the key is validated and an authorization code is issued.
-   */
-  async authorize(
-    client: OAuthClientInformationFull,
-    params: AuthorizationParams,
-    res: Response,
-  ): Promise<void> {
-    // If the form was submitted (POST body) validate + redirect.
-    // Falls back to query param for backwards compatibility / manual testing.
-    const submittedKey =
-      (res.req?.body?.api_key as string | undefined) ??
-      (res.req?.query?.api_key as string | undefined);
-    if (submittedKey) {
-      const valid = await verifyApiKey(submittedKey);
-      if (!valid) {
-        res.status(400).send(renderAuthForm(params, client, 'Invalid API key. Please check your key in the AI Guard Mail dashboard under the API section.'));
+    async authorize(client, params, res) {
+      checkTarget(params.resource, params.scopes);
+      res.set('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'");
+      res.set('Referrer-Policy', 'no-referrer');
+      if (!/^[\w-]{43}$/.test(params.codeChallenge)) {
+        res.status(400).send('A valid S256 challenge is required.');
         return;
       }
-      const code = randomBytes(32).toString('hex');
-      codes.set(code, {
-        clientId: client.client_id,
-        codeChallenge: params.codeChallenge,
-        redirectUri: params.redirectUri,
-        apiKey: submittedKey,
-        scopes: params.scopes ?? [],
-        expiresAt: Date.now() + CODE_TTL_MS,
-      });
-      const redirectUrl = new URL(params.redirectUri);
-      redirectUrl.searchParams.set('code', code);
-      if (params.state) redirectUrl.searchParams.set('state', params.state);
-      res.redirect(302, redirectUrl.toString());
-      return;
-    }
-    // First render: show the form
-    res.send(renderAuthForm(params, client));
-  },
+      const { username, password } = res.req.body ?? {};
+      if (res.req.method !== 'POST' || typeof username !== 'string' || typeof password !== 'string') {
+        res.send(renderForm(params, client, scope));
+        return;
+      }
+      if (res.req.get('origin') !== resource.origin) {
+        res.status(403).send('Open the authorization page and try again.');
+        return;
+      }
+      const session = await login(username, password, scope);
+      if (!session) {
+        res.status(401).send(renderForm(params, client, scope, true));
+        return;
+      }
+      const id = random();
+      const code = id + '.' + random();
+      const grant: Grant = {
+        ...session, clientId: client.client_id, scope, resource: resource.href,
+        code: { hash: digest(code), challenge: params.codeChallenge, redirectUri: params.redirectUri, expires: now() + CODE_TTL },
+      };
+      await store.put(grantKey(id), JSON.stringify(grant), CODE_TTL);
+      const redirect = new URL(params.redirectUri);
+      redirect.searchParams.set('code', code);
+      if (params.state !== undefined) redirect.searchParams.set('state', params.state);
+      res.redirect(303, redirect.href);
+    },
 
-  async challengeForAuthorizationCode(
-    _client: OAuthClientInformationFull,
-    authorizationCode: string,
-  ): Promise<string> {
-    const stored = codes.get(authorizationCode);
-    if (!stored) throw new Error('Invalid or expired authorization code');
-    return stored.codeChallenge;
-  },
+    // The SDK checks S256 before calling exchangeAuthorizationCode.
+    skipLocalPkceValidation: false,
+    async challengeForAuthorizationCode(client, code) {
+      return (await codeFor(client, code)).pending.challenge;
+    },
+    async exchangeAuthorizationCode(client, code, _verifier, redirectUri, target) {
+      checkTarget(target);
+      const { record, pending } = await codeFor(client, code);
+      if (pending.redirectUri !== redirectUri) throw new InvalidGrantError('Redirect URI mismatch');
+      return issue(record);
+    },
+    async exchangeRefreshToken(client, refresh, scopes, target) {
+      checkTarget(target, scopes);
+      const record = await lookup(refresh);
+      if (!record || record.grant.clientId !== client.client_id || record.grant.tokens?.refreshHash !== digest(refresh)) {
+        throw new InvalidGrantError('Invalid refresh token');
+      }
+      return issue(record);
+    },
+    async verifyAccessToken(token) {
+      const grant = (await lookup(token))?.grant;
+      if (!grant?.tokens || grant.tokens.accessHash !== digest(token) || grant.tokens.accessExpires <= now()) {
+        throw new InvalidTokenError('Invalid or expired access token');
+      }
+      const auth = { token, clientId: grant.clientId, resource, scopes: [scope], expiresAt: grant.tokens.accessExpires };
+      sessions.set(auth, grant.session);
+      return auth;
+    },
+    async revokeToken(client, { token }) {
+      const record = await lookup(token);
+      if (!record || record.grant.clientId !== client.client_id) return;
+      const pair = record.grant.tokens;
+      if (pair && [pair.accessHash, pair.refreshHash].includes(digest(token))) {
+        await store.replace(grantKey(record.id), record.raw, null, 0);
+      }
+    },
+  };
+}
 
-  async exchangeAuthorizationCode(
-    _client: OAuthClientInformationFull,
-    authorizationCode: string,
-    _codeVerifier?: string,
-    _redirectUri?: string,
-  ): Promise<OAuthTokens> {
-    const stored = codes.get(authorizationCode);
-    if (!stored) throw new Error('Invalid or expired authorization code');
-    if (stored.expiresAt < Date.now()) {
-      codes.delete(authorizationCode);
-      throw new Error('Authorization code expired');
-    }
-    codes.delete(authorizationCode);
+function escapeHtml(value: string) {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
 
-    return {
-      access_token: stored.apiKey,
-      token_type: 'bearer',
-      scope: stored.scopes.join(' '),
-    };
-  },
-
-  async exchangeRefreshToken(
-    _client: OAuthClientInformationFull,
-    refreshToken: string,
-    _scopes?: string[],
-  ): Promise<OAuthTokens> {
-    // Refresh tokens are the API key itself — validate before re-issuing.
-    const valid = await verifyApiKey(refreshToken);
-    if (!valid) {
-      throw new Error('Invalid refresh token');
-    }
-    return {
-      access_token: refreshToken,
-      token_type: 'bearer',
-    };
-  },
-
-  async verifyAccessToken(token: string): Promise<AuthInfo> {
-    const valid = await verifyApiKey(token);
-    if (!valid) {
-      // Return a far-future expiry — API keys don't expire.
-      const err = new Error('Invalid access token');
-      (err as any).statusCode = 401;
-      throw err;
-    }
-    return {
-      token,
-      clientId: 'guardmail-user',
-      scopes: ['mail'],
-      // API keys don't expire; set a far-future timestamp (seconds since epoch).
-      expiresAt: Math.floor(Date.now() / 1000) + 100 * 365 * 24 * 60 * 60, // ~100 years
-    };
-  },
-
-  async revokeToken(_client: OAuthClientInformationFull, _request: OAuthTokenRevocationRequest): Promise<void> {
-    // No-op — API keys are managed via the dashboard, not revoked via OAuth.
-  },
-
-  skipLocalPkceValidation: false,
-};
-
-// ---------------------------------------------------------------------------
-// HTML form for the authorization step
-// ---------------------------------------------------------------------------
-
-function renderAuthForm(
-  params: AuthorizationParams,
-  client: OAuthClientInformationFull,
-  errorMsg?: string,
-): string {
-  const clientName = client.client_name ?? 'an AI agent';
-  return `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AI Guard Mail — Authorize Agent</title>
+function renderForm(params: AuthorizationParams, client: OAuthClientInformationFull, scope: string, error = false) {
+  const fields = {
+    response_type: 'code', client_id: client.client_id, redirect_uri: params.redirectUri,
+    code_challenge: params.codeChallenge, code_challenge_method: 'S256', state: params.state ?? '',
+    scope, ...(params.resource && { resource: params.resource.href }),
+  };
+  return `<!doctype html><html lang="en"><head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Connect AI Guard Mail</title>
   <style>
-    body { font-family: system-ui, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; display: flex; align-items: center; justify-content: center; min-height: 100vh; }
-    .card { background: #1e293b; border: 1px solid #334155; border-radius: 16px; padding: 32px; max-width: 420px; width: 100%; }
-    h1 { font-size: 20px; margin: 0 0 8px; }
-    p { color: #94a3b8; font-size: 14px; line-height: 1.5; margin: 0 0 24px; }
-    label { display: block; font-size: 14px; font-weight: 500; margin-bottom: 6px; }
-    input { width: 100%; box-sizing: border-box; background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 12px; color: #e2e8f0; font-size: 14px; font-family: monospace; }
-    input:focus { outline: none; border-color: #3b82f6; }
-    button { width: 100%; margin-top: 16px; background: #2563eb; color: #fff; border: none; border-radius: 8px; padding: 12px; font-size: 15px; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 8px; transition: background .15s ease; }
-    button:hover:not(:disabled) { background: #1d4ed8; }
-    button:disabled { opacity: .6; cursor: not-allowed; background: #1e40af; }
-    .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid rgba(255,255,255,.45); border-top-color: #fff; border-radius: 50%; animation: gm-spin .65s linear infinite; }
-    @keyframes gm-spin { to { transform: rotate(360deg); } }
-    input:read-only { opacity: .6; cursor: not-allowed; }
-    .error { color: #f87171; font-size: 14px; margin-top: 12px; }
-    .hint { color: #64748b; font-size: 12px; margin-top: 16px; }
-    a { color: #3b82f6; }
-  </style>
-</head>
-<body>
-  <div class="card">
-    <h1>Authorize ${clientName}</h1>
-    <p>Enter your AI Guard Mail API key to authorize this agent to access your mailbox.</p>
-    ${errorMsg ? `<div class="error">${errorMsg}</div>` : ''}
-    <form id="auth-form" method="POST" action="">
-      <input type="hidden" name="response_type" value="code">
-      <input type="hidden" name="client_id" value="${client.client_id ?? ''}">
-      <input type="hidden" name="redirect_uri" value="${params.redirectUri ?? ''}">
-      <input type="hidden" name="code_challenge" value="${params.codeChallenge ?? ''}">
-      <input type="hidden" name="code_challenge_method" value="S256">
-      <input type="hidden" name="state" value="${params.state ?? ''}">
-      <input type="hidden" name="scope" value="${params.scopes?.join(' ') ?? ''}">
-      ${params.resource ? `<input type="hidden" name="resource" value="${params.resource.toString()}">` : ''}
-      <label for="api_key">API Key</label>
-      <input type="text" id="api_key" name="api_key" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" required autofocus>
-      <button type="submit" id="auth-btn">Authorize</button>
-    </form>
-    <p class="hint">Get your API key from <a href="https://aiguard.email/app/api" target="_blank">AI Guard Mail → API</a></p>
-  </div>
-  <script>
-    (function () {
-      var form = document.getElementById('auth-form');
-      var btn = document.getElementById('auth-btn');
-      var keyInput = document.getElementById('api_key');
-      var label = btn.textContent;
-      var submitted = false;
-      form.addEventListener('submit', function (e) {
-        // Hard guard against any duplicate submission (double-click,
-        // Enter while already in-flight, browser autofill re-post).
-        if (submitted || btn.disabled) { e.preventDefault(); return; }
-        submitted = true;
-        btn.disabled = true;
-        // NOTE: use readOnly, NOT disabled — a disabled input's value is
-        // excluded from the form POST body, so the api_key would never
-        // reach the server and authorization would always fail.
-        keyInput.readOnly = true;
-        btn.innerHTML = '<span class="spinner"></span> Verifying…';
-      });
-      // Re-enable if the page is restored from bfcache (e.g. after a
-      // back-navigation) so the user is never stuck on a disabled button.
-      window.addEventListener('pageshow', function (ev) {
-        if (ev.persisted) {
-          submitted = false;
-          btn.disabled = false;
-          keyInput.readOnly = false;
-          btn.textContent = label;
-        }
-      });
-    })();
-  </script>
-</body>
-</html>`;
+    body { margin: 0; background: #070e1d; color: #e2e8f0; font: 16px/1.5 system-ui; }
+    main { max-width: 28rem; margin: 5vh auto; padding: 2rem; overflow-wrap: anywhere; }
+    input, button { width: 100%; padding: .8rem; margin: .3rem 0 1rem; box-sizing: border-box; border: 0; border-radius: .5rem; font: inherit; }
+    button { background: #2563eb; color: white; cursor: pointer; }
+  </style></head><body><main>
+  <h1>Connect AI Guard Mail</h1>
+  <p><strong>${escapeHtml(client.client_name ?? 'An application')}</strong> at
+    <strong>${escapeHtml(new URL(params.redirectUri).origin)}</strong> requests permission to
+    ${scope === 'mail.read' ? 'read mailbox summaries and quota only' :
+      'read, send, move and delete mail, download attachments, view quota and change filtering and security settings'}.</p>
+  <p>Only approve an application you trust. Close this page to cancel.</p>
+  ${error ? '<p role="alert">Sign-in failed. Check your credentials and try again.</p>' : ''}
+  <form method="post" action="/authorize">
+    ${Object.entries(fields).map(([k, v]) => `<input type="hidden" name="${k}" value="${escapeHtml(v)}">`).join('')}
+    <label>Username or email<input name="username" autocomplete="username" required></label>
+    <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+    <button type="submit">Sign in and allow access</button>
+  </form></main></body></html>`;
 }
