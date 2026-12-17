@@ -1,3 +1,4 @@
+import type { ScanState } from '@guardmail/shared';
 import { useNavigate } from 'react-router-dom';
 import { SecurityBadge } from './SecurityBadge';
 
@@ -9,7 +10,7 @@ interface EmailRow {
   body: string;
   createdAt: string;
   status: string;
-  scanResults?: { scanner: string; passed: boolean; riskScore: number }[];
+  scanResults?: { scanner: string; state?: ScanState; passed: boolean; riskScore: number }[];
 }
 
 export function EmailList({ emails }: { emails: EmailRow[] }) {
@@ -42,7 +43,7 @@ export function EmailList({ emails }: { emails: EmailRow[] }) {
                 )}
                 <div className="flex gap-1 flex-wrap justify-end">
                   {(e.scanResults ?? []).slice(0, 3).map((s, i) => (
-                    <SecurityBadge key={i} passed={s.passed} riskScore={s.riskScore} scanner={s.scanner} />
+                    <SecurityBadge key={i} state={s.state} passed={s.passed} riskScore={s.riskScore} scanner={s.scanner} />
                   ))}
                   {!e.scanResults?.length && <SecurityBadge label="Not scanned" />}
                 </div>

@@ -1,4 +1,6 @@
+import type { ScanState } from '@guardmail/shared';
 interface Props {
+  state?: ScanState;
   passed?: boolean;
   riskScore?: number;
   scanner?: string;
@@ -12,10 +14,12 @@ const variants = {
   pending: 'bg-gray-800 text-gray-400 border-gray-700',
 };
 
-export function SecurityBadge({ passed, riskScore, scanner, label }: Props) {
+export function SecurityBadge({ state, passed, riskScore, scanner, label }: Props) {
   let cls = variants.pending;
   let text = label ?? 'Pending';
-  if (passed === true) {
+  if (state === 'disabled' || state === 'pending') {
+    text = state === 'disabled' ? 'Disabled' : 'Pending';
+  } else if (passed === true) {
     cls = variants.safe;
     text = label ?? 'Safe';
   } else if (passed === false) {

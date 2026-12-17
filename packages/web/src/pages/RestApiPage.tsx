@@ -439,6 +439,7 @@ curl ${API_BASE}/api/emails/inbox \\
   "emailId": "...",
   "scanner": "llm-guard",       // llm-guard | clamav | spam-filter
   "passed": true,
+  "state": "clean",             // clean | failed | pending | disabled
   "riskScore": 0.0,             // 0.0 - 1.0
   "details": "No prompt injection detected.",
   "scannerVersion": "0.4",
@@ -452,7 +453,6 @@ curl ${API_BASE}/api/emails/inbox \\
   "filename": "invoice.pdf",
   "mimeType": "application/pdf",
   "size": 12345,
-  "storagePath": "https://...",
   "scanResult": ScanResult,     // optional
   "createdAt": "2026-06-25T..."
 }`} />

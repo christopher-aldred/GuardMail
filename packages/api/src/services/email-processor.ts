@@ -9,76 +9,33 @@
  */
 import type { EmailStatus, ScanResult, ScanVerdict, Tier } from '@guardmail/shared';
 import { applyBrandingFooter } from '@guardmail/shared';
-import { emailRepository, scanResultRepository, attachmentRepository, spamFilterConfigRepository, userRepository } from '../db';
+import { attachmentRepository, spamFilterConfigRepository, userRepository } from '../db';
 import { llmGuardClient, toScanResult as llmToScanResult } from './llm-guard';
 import { clamavClient, toScanResult as clamToScanResult, type ClamavOutcome } from './clamav';
 import { evaluateSpam, withEmailId } from './spam-filter';
-import { emailQueue } from './email-queue';
+import { emailQueue, MAX_ATTEMPTS, type Claim } from './email-queue';
 import { deliverEmail } from './smtp-relay';
 import { shouldForwardToAdmin, forwardToAdmin } from './admin-forward';
 
-/**
- * Resolve an attachment to a Buffer ClamAV can scan.
- *
- * Attachment bytes reach us in one of three forms:
- *   1. `content` — Base64-encoded bytes (SMTP inbound, outbound, and
- *      Resend inbound where the webhook downloads the bytes up front via
- *      the Attachments API `download_url`).
- *   2. `storagePath` starting with `http(s)` — a Resend signed download
- *      URL. Fetched on demand (valid ~1h after retrieval).
- *   3. `storagePath` as a local file path — scanned on disk by `scanFile`.
- *
- * Returns `null` for cases 1/2 when the bytes can't be decoded/fetched so
- * the caller can fall back to `scanFile` (which itself gracefully skips
- * missing local files).
- */
-async function resolveAttachmentBuffer(att: {
-  content?: string | null;
-  storagePath?: string | null;
-}): Promise<Buffer | null> {
-  if (att.content) {
-    try {
-      return Buffer.from(att.content, 'base64');
-    } catch (err) {
-      console.warn('[clamav] failed to decode base64 attachment content:', err);
-      return null;
-    }
-  }
-  const path = att.storagePath ?? '';
-  if (/^https?:\/\//i.test(path)) {
-    try {
-      const res = await fetch(path);
-      if (!res.ok) {
-        console.warn(`[clamav] attachment download failed (${res.status}) for ${path.slice(0, 96)}`);
-        return null;
-      }
-      return Buffer.from(await res.arrayBuffer());
-    } catch (err) {
-      console.warn('[clamav] attachment download failed:', err);
-      return null;
-    }
-  }
-  return null;
-}
-
-/**
- * Scan a single attachment with ClamAV, resolving its bytes from
- * whichever source is available. Records a graceful "scan skipped"
- * result (not a failure) when no bytes can be obtained, so a missing
- * attachment never blocks delivery but is still audited.
- */
+/** Scan exactly the bytes we can later deliver. Never dereference a signed
+ * provider URL in a worker or treat missing bytes as a clean attachment. */
 async function scanAttachment(att: {
-  id: string;
-  filename: string;
-  mimeType: string;
   size: number;
   storagePath?: string | null;
   content?: string | null;
 }): Promise<ClamavOutcome> {
-  const buf = await resolveAttachmentBuffer(att);
-  if (buf) return clamavClient.scanBuffer(buf, att.filename);
-  // Fall back to on-disk scanning (handles missing-file skip internally).
-  return clamavClient.scanFile(att.storagePath ?? '', att.size);
+  if (att.content != null) {
+    const bytes = Buffer.from(att.content, 'base64');
+    // Buffer.from silently ignores invalid Base64 characters.
+    if (bytes.toString('base64') !== att.content || bytes.length !== att.size) {
+      return { passed: false, riskScore: 1, details: 'Invalid attachment encoding or size' };
+    }
+    return clamavClient.scanBuffer(bytes);
+  }
+  if (att.storagePath && !/^https?:\/\//i.test(att.storagePath)) {
+    return clamavClient.scanFile(att.storagePath, att.size);
+  }
+  return { passed: false, pending: true, riskScore: 0, details: 'Attachment bytes unavailable — scan pending' };
 }
 
 export interface ProcessingOptions {
@@ -96,37 +53,38 @@ function pickStatus(verdict: ScanVerdict): EmailStatus {
     case 'virus':
       return 'quarantine';
     case 'scan-pending':
-      return 'inbox';
+      return 'scanning';
   }
 }
 
-export async function processEmail(emailId: string): Promise<ScanVerdict> {
-  const email = await emailRepository.findById(emailId);
-  if (!email) {
-    console.warn(`[processor] Email ${emailId} not found, skipping`);
-    return 'clean';
+export async function processEmail(emailId?: string): Promise<ScanVerdict | null> {
+  const email = await emailQueue.claim(emailId);
+  if (!email) return null;
+  if (email.processingAttempts > MAX_ATTEMPTS) {
+    // Exhausted leases or a pre-upgrade send with an ambiguous outcome.
+    await emailQueue.finish(email, 'quarantine');
+    return 'scan-pending';
   }
-
-  // Check for existing scan results to avoid duplicates.
-  const existingScans = await scanResultRepository.listByEmail(email.id);
-  if (existingScans.length > 0) {
-    console.log(`[processor] Email ${emailId} already has ${existingScans.length} scan results, skipping`);
-    return 'clean';
+  try {
+    return await processClaim(email);
+  } catch {
+    console.warn(`[processor] Processing interrupted for ${email.id} on attempt ${email.processingAttempts}`);
+    await emailQueue.finish(email, null);
+    return 'scan-pending';
   }
+}
 
+async function processClaim(email: Claim): Promise<ScanVerdict> {
   const isOutbound = email.status === 'pending';
   const scanResults: Omit<ScanResult, 'id'>[] = [];
 
   // --- 1. Load attachments ---------------------------------------------------
-  const attachments = await attachmentRepository.listByEmail(email.id);
+  // Preserve a deterministic Resend payload across attempts.
+  const attachments = (await attachmentRepository.listByEmail(email.id))
+    .sort((a, b) => a.id.localeCompare(b.id));
 
   // --- 2. LLM Guard scan — serialize the ENTIRE email to JSON ----------------
-  // For outbound mail this is governed by the per-user
-  // `llmGuardOutboundEnabled` setting: when the owner has disabled it,
-  // we skip the LLM Guard HTTP call and record a passed scan result
-  // noting the skip (kept for the audit trail + so the email still has
-  // ≥1 scan result, which the MCP “never expose unscanned content”
-  // invariant relies on). Inbound scanning is always on.
+  // An explicit outbound opt-out permits delivery but never MCP access.
   let llm: Awaited<ReturnType<typeof llmGuardClient.scanEmail>>;
   let scanLlm = !isOutbound;
   if (isOutbound) {
@@ -148,7 +106,8 @@ export async function processEmail(emailId: string): Promise<ScanVerdict> {
     });
   } else {
     llm = {
-      passed: true,
+      passed: false,
+      disabled: true,
       riskScore: 0,
       details: 'Outbound LLM Guard scanning disabled by user setting',
       sanitizedText: '',
@@ -158,24 +117,17 @@ export async function processEmail(emailId: string): Promise<ScanVerdict> {
     };
   }
   scanResults.push(llmToScanResult(email.id, llm));
-  const llmPassed = llm.passed;
+  const llmPassed = !scanLlm || llm.passed;
+  let pending = !!llm.pending;
 
-  // --- 3. ClamAV scan of attachments (inbound AND outbound) ----------------
-  // Every attachment is malware-scanned before delivery, regardless of
-  // direction. Bytes are resolved from Base64 `content` (SMTP inbound /
-  // outbound / Resend inbound) or fetched from a Resend `download_url`.
+  // --- 3. Require a verdict for every attachment, in both directions.
+  // Keep infected rows inaccessible so a restart cannot lose the evidence.
   let virusDetected = false;
-  const deletedAttachmentIds = new Set<string>();
   for (const att of attachments) {
     const outcome = await scanAttachment(att);
-    scanResults.push(clamToScanResult(email.id, outcome));
-    if (!outcome.passed && outcome.virusName) {
-      virusDetected = true;
-      // Remove the offending attachment so it can't be redelivered to the
-      // inbox or forwarded back out via Resend.
-      await attachmentRepository.delete(att.id);
-      deletedAttachmentIds.add(att.id);
-    }
+    scanResults.push({ ...clamToScanResult(email.id, outcome), attachmentId: att.id });
+    if (outcome.pending) pending = true;
+    else if (!outcome.passed) virusDetected = true;
   }
 
   // --- 4. Spam filter (inbound only) -----------------------------------------
@@ -197,27 +149,33 @@ export async function processEmail(emailId: string): Promise<ScanVerdict> {
         evaluateSpam(cfg, { from: email.from, subject: email.subject, body: email.body }),
         email.id,
       );
-      scanResults.push(result.scanResult);
+      scanResults.push({
+        ...result.scanResult,
+        state: !config.enabled ? 'disabled' : result.outcome.passed ? 'clean' : 'failed',
+      });
       if (!result.outcome.passed) spamVerdict = 'spam';
     }
   }
 
-  // --- 5. Persist scan results -----------------------------------------------
-  for (const sr of scanResults) {
-    await scanResultRepository.create(sr);
-  }
+  // --- 5. Persist each scan set atomically with the outcome -----------------
+  const finish = (status: EmailStatus | null) => emailQueue.finish(email, status, scanResults);
 
   // --- 6. Route / Deliver -----------------------------------------------------
+  if (pending) {
+    await finish(null);
+    return 'scan-pending';
+  }
+
   if (isOutbound) {
     if (!llmPassed) {
-      await emailRepository.updateStatus(email.id, 'quarantine');
+      await finish('quarantine');
       console.log(`[processor] Outbound email ${email.id} → quarantine (llm-threat)`);
       return 'llm-threat';
     }
     if (virusDetected) {
       // Never deliver an outbound message carrying malware — quarantine
       // the whole email so the sender can review it.
-      await emailRepository.updateStatus(email.id, 'quarantine');
+      await finish('quarantine');
       console.log(`[processor] Outbound email ${email.id} → quarantine (virus)`);
       return 'virus';
     }
@@ -233,20 +191,23 @@ export async function processEmail(emailId: string): Promise<ScanVerdict> {
       tier,
     );
 
-    // Forward the clean attachments to Resend. Resend accepts `content`
-    // as a Base64 string + `filename` (see Resend send-email docs: 40MB
-    // total per email after Base64 encoding). Attachments we deleted as
-    // malware are excluded.
-    const cleanAttachments = attachments.filter(
-      (a) => !deletedAttachmentIds.has(a.id) && !!a.content,
-    );
-    const resendAttachments = cleanAttachments.map((a) => ({
+    // All outbound attachments must have captured bytes to send to Resend.
+    if (attachments.some(a => a.content == null)) {
+      await finish('quarantine');
+      return 'scan-pending';
+    }
+    const resendAttachments = attachments.map((a) => ({
       filename: a.filename,
       content: a.content!,
       content_type: a.mimeType,
     }));
 
+    if (!await emailQueue.canDeliver(email)) {
+      await finish('quarantine');
+      return 'scan-pending';
+    }
     const delivery = await deliverEmail({
+      idempotencyKey: `outbound/${email.id}`,
       from: email.from,
       to: email.to,
       subject: email.subject,
@@ -255,13 +216,11 @@ export async function processEmail(emailId: string): Promise<ScanVerdict> {
       attachments: resendAttachments.length > 0 ? resendAttachments : undefined,
     });
 
-    if (delivery.delivered) {
-      await emailRepository.updateStatus(email.id, 'sent');
-      console.log(`[processor] Outbound email ${email.id} → sent`);
-    } else {
-      await emailRepository.updateStatus(email.id, 'quarantine');
-      console.log(`[processor] Outbound email ${email.id} → quarantine (delivery failed: ${delivery.error})`);
+    if (!delivery.delivered) {
+      await finish(delivery.retryable ? null : 'quarantine');
+      return 'scan-pending';
     }
+    await finish('sent');
     return 'clean';
   }
 
@@ -272,7 +231,7 @@ export async function processEmail(emailId: string): Promise<ScanVerdict> {
   else if (spamVerdict === 'spam') verdict = 'spam';
 
   const finalStatus = pickStatus(verdict);
-  await emailRepository.updateStatus(email.id, finalStatus);
+  if (!await finish(finalStatus)) return 'scan-pending';
   console.log(`[processor] Inbound email ${email.id} → ${finalStatus} (${verdict})`);
 
   // --- 7. Admin forwarding -------------------------------------------------
@@ -280,18 +239,16 @@ export async function processEmail(emailId: string): Promise<ScanVerdict> {
   // of the configured support mailbox addresses (e.g. help@aiguard.email).
   // Triggered by the *recipient*, not the sender. Done after routing so the
   // original is persisted first; forwarding is best-effort and never blocks.
-  if (shouldForwardToAdmin(email.to)) {
-    try {
-      await forwardToAdmin({
-        from: email.from,
-        to: email.to,
-        subject: email.subject,
-        body: email.body,
-        bodyHtml: email.bodyHtml ?? undefined,
-      });
-    } catch (err) {
-      console.error(`[processor] Admin forward failed for ${email.id}:`, err);
-    }
+  if (verdict === 'clean' && shouldForwardToAdmin(email.to)) {
+    const copy = await forwardToAdmin({
+      idempotencyKey: `admin-copy/${email.id}`,
+      from: email.from,
+      to: email.to,
+      subject: email.subject,
+      body: email.body,
+      bodyHtml: email.bodyHtml ?? undefined,
+    }).catch(() => null);
+    if (!copy?.forwarded) console.warn(`[processor] Admin forward failed for ${email.id}`);
   }
 
   return verdict;
@@ -301,13 +258,13 @@ export async function startWorker(opts: ProcessingOptions = {}): Promise<void> {
   const pollInterval = opts.pollIntervalMs ?? 1_000;
   console.log('[worker] Email processing worker started');
   while (!opts.shouldStop?.()) {
-    const msg = await emailQueue.dequeue(pollInterval * 2);
-    if (!msg) continue;
     try {
-      await processEmail(msg.emailId);
-    } catch (err) {
-      console.error(`[worker] Failed to process ${msg.emailId}:`, err);
+      if (await processEmail()) continue;
+    } catch {
+      // A transient database failure must not terminate the consumer.
+      console.warn('[worker] Queue unavailable, retrying');
     }
+    await new Promise(resolve => setTimeout(resolve, pollInterval));
   }
   console.log('[worker] Stopped');
 }

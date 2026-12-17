@@ -13,7 +13,7 @@
  *   - snake_case `name` and a top-level `title` (Smithery "Naming").
  */
 import { z } from 'zod';
-import { isEmailScanned, shouldRedactForMcp, redactQuarantinedForMcp, type EmailStatus } from '@guardmail/shared';
+import { isEmailScanned, shouldRedactForMcp, redactQuarantinedForMcp, type EmailStatus, type ScanEvidence } from '@guardmail/shared';
 import type { ApiClient } from '../api-client';
 import { isApiError } from '../api-client';
 
@@ -108,12 +108,9 @@ type EmailLike = {
   subject?: string;
   body?: string;
   bodyHtml?: string | null;
-  scanResults?: unknown[];
+  scanResults?: ScanEvidence[];
+  attachments?: { id: string }[];
 };
-
-function scanCount(e: EmailLike): number {
-  return Array.isArray(e.scanResults) ? e.scanResults.length : 0;
-}
 
 function filterUnscannedList(emails: unknown): unknown {
   if (!Array.isArray(emails)) return emails;
@@ -122,7 +119,7 @@ function filterUnscannedList(emails: unknown): unknown {
   // scan results). Subject/sender fields are scanned too, so the whole
   // record is withheld rather than just the body.
   return (emails as EmailLike[]).filter((e) =>
-    isEmailScanned(e as { status: EmailStatus }, scanCount(e)),
+    isEmailScanned(e as { status: EmailStatus }, e.scanResults, e.attachments),
   );
 }
 
@@ -352,11 +349,11 @@ const getEmailOutputSchema = envelope(emailItemSchema);
 const moveToInboxOutputSchema = envelope({
   type: 'object',
   description:
-    'The released email, now in the inbox. Scan results are preserved; ' +
+    'The released email ID and inbox status. Scan results are preserved; ' +
     'if LLM Guard or ClamAV originally flagged the email, its content stays ' +
     'redacted for MCP consumers even after the move.',
   properties: {
-    ...emailItemSchema.properties,
+    id: { type: 'string', format: 'uuid' },
     status: {
       type: 'string',
       enum: ['inbox'],
@@ -755,7 +752,8 @@ export const tools: ToolDef[] = [
       // been evaluated by LLM Guard.
       const scanned = isEmailScanned(
         email as { status: EmailStatus },
-        scanCount(email),
+        email.scanResults,
+        email.attachments,
       );
       if (!scanned) {
         throw new Error(
@@ -931,7 +929,7 @@ export const tools: ToolDef[] = [
       'Mint a short-lived signed download URL for an attachment on an email the caller owns. ' +
       'Use this to fetch attachment bytes (e.g. to read a document or image the user sent/received). ' +
       'The returned URL is fetchable with a plain GET — no auth header needed — and expires after a few minutes; ' +
-      'request a fresh URL if it has expired. Attachments flagged as malware by ClamAV are removed at scan time ' +
+      'request a fresh URL if it has expired. Attachments without clean security scans are withheld ' +
       'and cannot be downloaded.',
     inputSchema: {
       type: 'object',

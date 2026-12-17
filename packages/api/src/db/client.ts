@@ -60,6 +60,14 @@ export async function ensureSchema(): Promise<void> {
   await client`
     ALTER TYPE "email_status" ADD VALUE IF NOT EXISTS 'scanning'
   `;
+  await client`
+    ALTER TABLE "emails"
+      ADD COLUMN IF NOT EXISTS "process_after" timestamp with time zone NOT NULL DEFAULT now(),
+      ADD COLUMN IF NOT EXISTS "processing_attempts" integer NOT NULL DEFAULT 0
+  `;
+  await client`
+    CREATE INDEX IF NOT EXISTS "emails_work_idx" ON "emails" ("status", "process_after")
+  `;
   // Subscription tiers (Free / Hobby / Pro / Custom).
   // First migrate any existing DB from the old enum
   // (free/starter/hobby/pro/custom) to the new enum
@@ -158,6 +166,23 @@ export async function ensureSchema(): Promise<void> {
   await client`
     ALTER TABLE "users"
     ADD COLUMN IF NOT EXISTS "llm_guard_outbound_enabled" boolean NOT NULL DEFAULT true
+  `;
+  await client`
+    ALTER TABLE "emails"
+      ADD COLUMN IF NOT EXISTS "external_message_id" text,
+      ADD COLUMN IF NOT EXISTS "provider_id" text
+  `;
+  await client`
+    CREATE UNIQUE INDEX IF NOT EXISTS "emails_provider_recipient_idx"
+      ON "emails" ("user_id", "provider_id")
+  `;
+  await client`
+    CREATE INDEX IF NOT EXISTS "emails_parent_lookup_idx"
+      ON "emails" ("user_id", "external_message_id")
+  `;
+  // Legacy rows without a state are evaluated conservatively until migration 0008.
+  await client`
+    ALTER TABLE "scan_results" ADD COLUMN IF NOT EXISTS "state" text
   `;
   // --- Attachments: support storing attachment bytes + long Resend URLs ---
   // Widen storage_path to text so signed Resend download_urls fit, and

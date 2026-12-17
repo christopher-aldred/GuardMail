@@ -10,15 +10,7 @@
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { createHmac } from 'node:crypto';
-import { v4 as uuid } from 'uuid';
-import type { ApiResponse } from '@guardmail/shared';
-import { emailRepository, userRepository, attachmentRepository } from '../db';
-import { emailQueue } from '../services/email-queue';
-import { isReservedCustomEmail } from '../services/reserved-addresses';
-import { getAdminForwardEmail, forwardToAdmin } from '../services/admin-forward';
-
-// Store raw body between middleware and route handler
-let cachedRawBody: string | null = null;
+import { receiveMail } from '../inbound/receive';
 
 export const resendWebhookRoutes = new Hono();
 
@@ -112,15 +104,6 @@ interface ResendAttachmentListItem {
   expires_at?: string;
 }
 
-/** Normalised attachment ready to persist (metadata + optional bytes). */
-interface AttachmentInput {
-  filename: string;
-  mimeType: string;
-  size: number;
-  storagePath: string; // Resend download_url (for audit), or '' if none
-  content: string | null; // Base64 bytes, or null when unavailable
-}
-
 async function fetchEmailFromResend(
   emailId: string,
 ): Promise<ResendEmailObject | null> {
@@ -146,8 +129,8 @@ async function fetchEmailFromResend(
       return null;
     }
     return (await res.json()) as ResendEmailObject;
-  } catch (err) {
-    console.warn(`[resend-webhook] Failed to fetch email ${emailId} from Resend API:`, err);
+  } catch {
+    console.warn(`[resend-webhook] Failed to fetch email ${emailId} from Resend API`);
     return null;
   }
 }
@@ -181,8 +164,8 @@ async function fetchResendAttachmentList(
     }
     const json = (await res.json()) as { data?: ResendAttachmentListItem[] };
     return json.data ?? [];
-  } catch (err) {
-    console.warn(`[resend-webhook] Failed to list attachments for ${emailId}:`, err);
+  } catch {
+    console.warn(`[resend-webhook] Failed to list attachments for ${emailId}`);
     return [];
   }
 }
@@ -196,8 +179,8 @@ async function downloadResendAttachment(url: string): Promise<string | null> {
       return null;
     }
     return Buffer.from(await res.arrayBuffer()).toString('base64');
-  } catch (err) {
-    console.warn('[resend-webhook] Attachment download failed:', err);
+  } catch {
+    console.warn('[resend-webhook] Attachment download failed');
     return null;
   }
 }
@@ -215,7 +198,7 @@ resendWebhookRoutes.use('*', async (c, next) => {
 
   // If Svix headers are present, verify the signature
   if (svixId && svixTimestamp && svixSignature) {
-    cachedRawBody = await c.req.text();
+    const cachedRawBody = await c.req.text();
     const valid = verifySvixSignature(cachedRawBody, svixId, svixTimestamp, svixSignature, secret);
     if (!valid) {
       console.warn('[resend-webhook] Invalid Svix signature');
@@ -232,7 +215,6 @@ resendWebhookRoutes.use('*', async (c, next) => {
     if (querySecret !== secret) {
       throw new HTTPException(401, { message: 'Missing Svix headers or invalid secret' });
     }
-    cachedRawBody = null;
   }
 
   await next();
@@ -240,173 +222,58 @@ resendWebhookRoutes.use('*', async (c, next) => {
 
 // POST /api/webhooks/resend
 resendWebhookRoutes.post('/', async (c) => {
-  const body = cachedRawBody
-    ? JSON.parse(cachedRawBody)
-    : await c.req.json().catch(() => null);
+  // Hono caches text on this request. Never share webhook payloads between requests.
+  const body = await c.req.json().catch(() => null);
+  if (!body) throw new HTTPException(400, { message: 'Invalid JSON payload' });
+  if (body.type && body.type !== 'email.received') return c.json({ success: true });
 
-  cachedRawBody = null;
-
-  if (!body) {
-    throw new HTTPException(400, { message: 'Invalid JSON payload' });
+  const event = body.data ?? body.email ?? body;
+  const from = event.from ?? event.sender ?? event.envelope?.from;
+  const raw = event.envelope?.to ?? event.recipients ?? event.to;
+  const to = typeof raw === 'string' ? [raw] : raw;
+  const id = event.email_id ?? event.id;
+  if (typeof from !== 'string' || !from || !Array.isArray(to) || !to.length ||
+      !to.every(addr => typeof addr === 'string') ||
+      typeof id !== 'string' || !/^[a-zA-Z0-9_-]{1,255}$/.test(id)) {
+    throw new HTTPException(400, { message: 'Invalid inbound email metadata' });
   }
 
-  // Resend webhook payload: { type: "email.received", data: { ... } }
-  const emailData = body.data ?? body.email ?? body;
+  // A successful retrieval can legitimately contain null or empty bodies.
+  // Failed or incomplete retrieval must trigger webhook redelivery instead.
+  const email = await fetchEmailFromResend(id);
+  if (!email || typeof email !== 'object' || !('text' in email || 'html' in email)) {
+    throw new HTTPException(503, { message: 'Email retrieval temporarily unavailable' });
+  }
 
-  const from: string = emailData?.from ?? emailData?.sender ?? emailData?.envelope?.from ?? '';
-  const toRaw = emailData?.to ?? emailData?.recipients ?? emailData?.envelope?.to ?? [];
-  const to: string[] = Array.isArray(toRaw)
-    ? toRaw
-    : typeof toRaw === 'string'
-      ? [toRaw]
-      : [];
-  const subject: string = emailData?.subject ?? '(no subject)';
-
-  // Resend inbound webhook payloads do NOT include the email body (text/html)
-  // or attachments — only metadata. Fetch the full email object from the
-  // Resend API to get the body content needed for LLM Guard scanning.
-  const resendEmailId: string | undefined = emailData?.email_id ?? emailData?.id;
-  let textBody: string = emailData?.text ?? emailData?.body ?? emailData?.text_body ?? emailData?.content ?? '';
-  let htmlBody: string | undefined = emailData?.html ?? emailData?.html_body;
-  let metadataAttachments: ResendEmailObject['attachments'] = emailData?.attachments ?? [];
-  let emailHeaders: Record<string, string> | undefined = emailData?.headers;
-
-  if (!textBody && !htmlBody && resendEmailId) {
-    console.log(`[resend-webhook] Fetching full email from Resend API: ${resendEmailId}`);
-    const fullEmail = await fetchEmailFromResend(resendEmailId);
-    if (fullEmail) {
-      textBody = fullEmail.text ?? '';
-      htmlBody = fullEmail.html ?? undefined;
-      emailHeaders = fullEmail.headers ?? emailHeaders;
-      if (fullEmail.attachments) {
-        metadataAttachments = fullEmail.attachments;
-      }
-      console.log(
-        `[resend-webhook] Fetched email body: text=${textBody.length} chars, html=${htmlBody?.length ?? 0} chars`,
-      );
-    } else {
-      console.warn(
-        `[resend-webhook] Could not fetch email body from Resend API — email will be stored with empty body`,
-      );
+  const attachments = [];
+  const expected = email.attachments?.length ? email.attachments : event.attachments;
+  if (expected?.length) {
+    const files = await fetchResendAttachmentList(id);
+    if (files.length !== expected.length ||
+        expected.some((entry: { id?: string }) => entry.id && !files.some(file => file.id === entry.id))) {
+      throw new HTTPException(503, { message: 'Incomplete attachment list' });
     }
-  }
-
-  // Resolve attachment bytes so the ClamAV worker can scan the actual
-  // content. Resend's retrieve-received-email response only carries
-  // metadata, so we call the Attachments API to get signed download_urls
-  // and fetch each file. If that fails (no API key / API error) we fall
-  // back to metadata-only rows — ClamAV then records a graceful skip.
-  const attachmentInputs: AttachmentInput[] = [];
-  if (resendEmailId) {
-    const attList = await fetchResendAttachmentList(resendEmailId);
-    for (const a of attList) {
-      const content = a.download_url ? await downloadResendAttachment(a.download_url) : null;
-      attachmentInputs.push({
-        filename: a.filename ?? 'unnamed',
-        mimeType: a.content_type ?? 'application/octet-stream',
-        size: a.size ?? (content ? Math.floor((content.length * 3) / 4) : 0),
-        storagePath: a.download_url ?? '',
+    for (const file of files) {
+      const content = file.download_url ? await downloadResendAttachment(file.download_url) : null;
+      if (content === null) {
+        throw new HTTPException(503, { message: 'Attachment retrieval temporarily unavailable' });
+      }
+      attachments.push({
+        filename: file.filename ?? 'unnamed',
+        mimeType: file.content_type ?? 'application/octet-stream',
+        size: Buffer.byteLength(content, 'base64'),
         content,
       });
     }
-    console.log(
-      `[resend-webhook] Attachments: ${attList.length} listed, ${attachmentInputs.filter((a) => a.content).length} downloaded`,
-    );
   }
-  if (attachmentInputs.length === 0 && metadataAttachments && metadataAttachments.length > 0) {
-    for (const a of metadataAttachments) {
-      attachmentInputs.push({
-        filename: a.filename ?? 'unnamed',
-        mimeType: a.content_type ?? 'application/octet-stream',
-        size: a.size ?? 0,
-        storagePath: '',
-        content: null,
-      });
-    }
-  }
-
-  if (!from || to.length === 0) {
-    console.warn('[resend-webhook] Missing from or to fields', { from, to, keys: Object.keys(emailData) });
-    return c.json({ success: true, data: { created: [], rejected: [], note: 'Missing from/to fields' } }, 200);
-  }
-
-  console.log(`[resend-webhook] Inbound email from ${from} to ${to.join(', ')}: ${subject}`);
-
-  const created: { emailId: string; recipient: string }[] = [];
-  const rejected: string[] = [];
-  const forwarded: string[] = [];
-
-  for (const recipient of to) {
-    const emailMatch = recipient.match(/<([^>]+)>/);
-    const emailAddr = (emailMatch ? emailMatch[1] : recipient).toLowerCase().trim();
-
-    // Reserved service addresses (help/contact/info/support/…) have no
-    // user mailbox. Forward them straight to the admin instead of
-    // relying on the processing pipeline (which only runs for emails
-    // owned by a registered user).
-    if (isReservedCustomEmail(emailAddr) && getAdminForwardEmail()) {
-      try {
-        await forwardToAdmin({
-          from,
-          to: [recipient],
-          subject,
-          body: textBody,
-          bodyHtml: htmlBody,
-        });
-        forwarded.push(emailAddr);
-      } catch (err) {
-        console.error(`[resend-webhook] Admin forward failed for ${emailAddr}:`, err);
-      }
-      continue;
-    }
-
-    const user = await userRepository.findByCustomEmail(emailAddr);
-    if (!user) {
-      rejected.push(emailAddr);
-      continue;
-    }
-
-    const email = await emailRepository.create({
-      userId: user.id,
-      from,
-      to: [recipient],
-      subject,
-      body: textBody,
-      bodyHtml: htmlBody,
-      status: 'scanning', // hold until scan completes, then route to inbox/spam/quarantine
-      inReplyTo: undefined, // message_id is not a UUID, don't use as inReplyTo
-      threadId: uuid(),
-    });
-
-    // Store attachment metadata + downloaded bytes (Base64) so the ClamAV
-    // worker can scan the actual content. Metadata-only rows (content null)
-    // are still created when the bytes couldn't be fetched, so the UI +
-    // audit trail still show the attachment existed.
-    for (const att of attachmentInputs) {
-      await attachmentRepository.create({
-        emailId: email!.id,
-        filename: att.filename,
-        mimeType: att.mimeType,
-        size: att.size,
-        storagePath: att.storagePath,
-        content: att.content,
-      });
-    }
-
-    await emailQueue.enqueue({
-      emailId: email!.id,
-      userId: user.id,
-      receivedAt: new Date(),
-      source: 'smtp',
-    });
-
-    created.push({ emailId: email!.id, recipient: emailAddr });
-    console.log(`[resend-webhook] Created email ${email!.id} for ${emailAddr}`);
-  }
-
-  const response: ApiResponse<{ created: typeof created; rejected: string[]; forwarded: string[] }> = {
-    success: true,
-    data: { created, rejected, forwarded },
-  };
-  return c.json(response, 202);
+  const reply = Object.entries(email.headers ?? {}).find(([name]) => name.toLowerCase() === 'in-reply-to');
+  const data = await receiveMail({
+    from, to, subject: event.subject ?? '(no subject)',
+    body: email.text ?? '', bodyHtml: email.html ?? undefined,
+    providerId: `resend:${id}`,
+    externalMessageId: event.message_id,
+    replyToMessageId: reply?.[1],
+    attachments,
+  });
+  return c.json({ success: true, data }, 202);
 });

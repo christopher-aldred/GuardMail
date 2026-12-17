@@ -7,7 +7,6 @@
 import 'dotenv/config';
 import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
-import { logger } from 'hono/logger';
 import type { ApiResponse } from '@guardmail/shared';
 import { authRoutes } from './auth/routes';
 import { emailRoutes } from './emails/routes';
@@ -17,11 +16,10 @@ import { attachmentRoutes } from './attachments/routes';
 import { resendWebhookRoutes } from './webhooks/resend';
 import { stripeWebhookRoutes } from './webhooks/stripe';
 import { adminRoutes } from './admin/routes';
-import { corsMiddleware, errorHandler, rateLimitMiddleware } from './middleware/common';
+import { requestLogger, corsMiddleware, errorHandler, rateLimitMiddleware } from './middleware/common';
 import { requireAuthOrApiKey, requireAdmin } from './middleware/auth';
 import type { AuthEnv } from './middleware/auth';
 import { closeDb, ensureSchema } from './db';
-import { closeRedis } from './services/email-queue';
 import { startWorker } from './services/email-processor';
 import { llmGuardClient } from './services/llm-guard';
 import { clamavClient } from './services/clamav';
@@ -29,7 +27,7 @@ import { clamavClient } from './services/clamav';
 const app = new Hono();
 
 // --- Global middleware -------------------------------------------------------
-app.use('*', logger());
+app.use('*', requestLogger);
 app.use('*', corsMiddleware);
 app.use('*', rateLimitMiddleware);
 app.onError(errorHandler);
@@ -85,7 +83,7 @@ async function shutdown() {
   if (stopping) return;
   stopping = true;
   console.log('[api] Shutting down...');
-  await Promise.allSettled([closeDb(), closeRedis()]);
+  await closeDb();
   process.exit(0);
 }
 process.on('SIGINT', shutdown);
@@ -101,8 +99,9 @@ if (require.main === module) {
     } catch (e) {
       console.error('[api] Schema ensure failed (continuing):', e);
     }
-    if (process.env.EMAIL_WORKER_ENABLED === '1') {
-      startWorker().catch((e) => console.error('[api] Worker failed:', e));
+    // Local inline mode also uses the durable worker so retries survive restarts.
+    if ((process.env.EMAIL_WORKER_ENABLED ?? '1') === '1' || process.env.EMAIL_INLINE_PROCESS === '1') {
+      startWorker({ shouldStop: () => stopping }).catch((e) => console.error('[api] Worker failed:', e));
     }
     serve({ fetch: app.fetch, port: PORT, hostname: '0.0.0.0' }, (info) => {
       console.log(`[api] Guardmail API listening on http://localhost:${info.port}`);
