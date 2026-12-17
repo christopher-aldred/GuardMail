@@ -40,6 +40,11 @@ export function DeleteAccount() {
         Permanently delete your account and all associated emails, settings, and
         data. This action cannot be undone.
       </p>
+      <p className="text-xs text-gray-300">
+        Deleting your account cancels Stripe subscriptions immediately and
+        expires open checkout links. If we cannot confirm cancellation, your
+        account stays open. Contact support for custom billing arrangements.
+      </p>
 
       {!confirming ? (
         <button

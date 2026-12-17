@@ -1,6 +1,7 @@
 /**
  * Spam filter settings routes.
  */
+import { withBillingAccount } from '../services/account-billing';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { v4 as uuid } from 'uuid';
@@ -192,22 +193,19 @@ settingsRoutes.post('/billing/checkout', async (c) => {
     throw new HTTPException(502, { message: `No Stripe price found for the ${tier} plan.` });
   }
 
-  // Look up the full user record so we can pass the real email as the
-  // checkout customer email (and reuse an existing Stripe customer).
-  const user = await userRepository.findById(auth.user.id);
-  if (!user) throw new HTTPException(404, { message: 'User not found' });
-
-  const session = await getStripe().checkout.sessions.create({
-    mode: 'subscription',
-    line_items: [{ price: priceId, quantity: 1 }],
-    // Link the session back to our DB user for the webhook.
-    client_reference_id: user.id,
-    customer_email: user.email,
-    metadata: { userId: user.id, tier },
-    subscription_data: { metadata: { userId: user.id, tier } },
-    success_url: `${WEB_URL}/app/inbox?billing=success`,
-    cancel_url: `${WEB_URL}/app/settings?billing=cancelled`,
-  });
+  const session = await withBillingAccount(auth.user.id, user =>
+    getStripe().checkout.sessions.create({
+      mode: 'subscription',
+      line_items: [{ price: priceId, quantity: 1 }],
+      // Link the session back to our DB user for the webhook.
+      client_reference_id: user.id,
+      customer_email: user.email,
+      metadata: { userId: user.id, tier },
+      subscription_data: { metadata: { userId: user.id, tier } },
+      success_url: `${WEB_URL}/app/inbox?billing=success`,
+      cancel_url: `${WEB_URL}/app/settings?billing=cancelled`,
+    })
+  );
 
   const body: ApiResponse<{ url: string }> = { success: true, data: { url: session.url ?? '' } };
   return c.json(body);

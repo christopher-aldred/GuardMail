@@ -360,7 +360,7 @@ export function AdminPage() {
                                   onClick={() => handleDelete(u.id)}
                                   className="inline-flex items-center gap-1 px-2 py-1 rounded text-xs bg-red-600 text-white hover:bg-red-500 transition"
                                 >
-                                  <TrashIcon size={14} /> Confirm
+                                  <TrashIcon size={14} /> Cancel billing and delete
                                 </button>
                                 <button
                                   onClick={() => setConfirmDelete(null)}

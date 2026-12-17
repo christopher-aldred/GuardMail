@@ -5,6 +5,7 @@
  * All routes require `requireAuthOrApiKey` + `requireAdmin` (applied at
  * mount time in index.ts), so handlers can assume `auth.user.role === 'admin'`.
  */
+import { deleteBillingAccount } from '../services/account-billing';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import type {
@@ -219,7 +220,7 @@ adminRoutes.delete('/users/:id', async (c) => {
   if (target.role === 'admin') {
     throw new HTTPException(400, { message: 'Admin accounts cannot be deleted' });
   }
-  await userRepository.delete(targetId);
+  await deleteBillingAccount(targetId);
   return c.json({
     success: true,
     data: { message: 'Account deleted and all associated emails purged' },

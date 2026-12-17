@@ -1,6 +1,7 @@
 /**
  * Auth routes: register + login.
  */
+import { deleteBillingAccount } from '../services/account-billing';
 import { Hono } from 'hono';
 import bcrypt from 'bcryptjs';
 import { v4 as uuid } from 'uuid';
@@ -141,7 +142,7 @@ authRoutes.delete('/account', requireAuth, async (c) => {
   if (!user) throw new HTTPException(404, { message: 'User not found' });
   const ok = await bcrypt.compare(parsed.data.password, user.passwordHash);
   if (!ok) throw new HTTPException(401, { message: 'Password incorrect' });
-  await userRepository.delete(user.id);
+  await deleteBillingAccount(user.id);
   const body: ApiResponse<{ message: string }> = {
     success: true,
     data: { message: 'Account deleted successfully' },
