@@ -1,23 +1,25 @@
-/**
- * Middleware that normalises an `x-api-key` header into an
- * `Authorization: Bearer` header so that the standard MCP OAuth
- * bearer-auth middleware accepts requests from clients configured
- * with a static API key (e.g. `.mcp.json` with `headers: { "x-api-key": ... }`).
- *
- * Standard MCP clients that send `Authorization: Bearer …` directly
- * are unaffected — the header is only injected when `Authorization`
- * is absent.
- */
-import type { Request, Response, NextFunction } from 'express';
+import type { RequestHandler } from 'express';
 
-export function apiKeyHeaderMiddleware(
-  req: Request,
-  _res: Response,
-  next: NextFunction,
-): void {
-  const apiKey = req.headers['x-api-key'];
-  if (apiKey && !req.headers.authorization) {
-    req.headers.authorization = `Bearer ${apiKey}`;
-  }
-  next();
+// Temporary migration path for private deployments only. Static keys are
+// never accepted as OAuth bearer tokens or on the read-only public profile.
+export function withLegacyApiKey(bearerAuth: RequestHandler, enabled: boolean): RequestHandler {
+  return async (req, res, next) => {
+    const key = req.get('x-api-key');
+    if (!enabled || !key || req.get('authorization')) return bearerAuth(req, res, next);
+    try {
+      const origin = process.env.API_URL ?? 'http://localhost:3000';
+      const response = await fetch(`${origin}/api/auth/verify-key`, {
+        headers: { 'x-api-key': key }, redirect: 'error', signal: AbortSignal.timeout(10000),
+      });
+      if (!response.ok) {
+        res.status(401).json({ error: 'Invalid API key' });
+        return;
+      }
+      res.locals.apiKey = key;
+    } catch {
+      res.status(503).json({ error: 'Authentication unavailable' });
+      return;
+    }
+    next();
+  };
 }

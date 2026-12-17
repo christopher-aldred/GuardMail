@@ -7,6 +7,11 @@
 Secure email service with LLM Guard protection, ClamAV attachment scanning,
 configurable spam filtering, an MCP server for LLM agents, and a React web UI.
 
+## Release preparation
+
+- [ChatGPT submission guide](docs/chatgpt-submission.md) covers OAuth changes, plugin packaging and reviewer testing.
+- [Hosted MCP authorization](docs/mcp-oauth.md) covers OAuth, Redis configuration and client migration.
+
 ## Architecture
 
 See [`design.md`](./design.md) and [`requirements.md`](./requirements.md).
@@ -36,7 +41,7 @@ pnpm --filter @guardmail/api db:seed    # create demo user (demo / demo-password
 
 # Run services in dev:
 pnpm --filter @guardmail/api dev        # API on :3000
-pnpm --filter @guardmail/mcp-server dev # MCP on stdio (or MCP_TRANSPORT=http :3001)
+pnpm --filter @guardmail/mcp-server dev # HTTP MCP on :3001, requires Redis
 pnpm --filter @guardmail/web dev        # Web UI on :5173
 ```
 
@@ -47,22 +52,8 @@ except `/api/auth/*` and `/api/health` require a `Bearer` JWT.
 
 ## MCP Server
 
-Exposes 8 tools (`send_email`, `list_inbox`, `list_spam`, `list_quarantine`,
-`get_email`, `register_user`, `update_spam_settings`, `update_security_settings`) and 5 resources
-(`guardmail://inbox`, `guardmail://spam`, `guardmail://quarantine`,
-`guardmail://settings/spam`, `guardmail://settings/security`). Auth via `X-API-Key` header or `MCP_API_KEY` env.
+The hosted HTTP server uses OAuth by default. Existing clients using static keys must migrate or explicitly enable legacy access on a separate full-access deployment. The Smithery entry point still accepts an API key. Set `MCP_READ_ONLY=true` for mailbox summaries and quota only. See the release guides above for deployment and validation.
 
-## Test status
+## Tests
 
-| Package     | Suites | Tests |
-| ----------- | ------ | ----- |
-| shared      | 3      | 29    |
-| api         | 9      | 56    |
-| mcp-server  | 3      | 36    |
-| web         | 1      | 1     |
-| smtp-server | 1      | 2     |
-
-**Total: 17 suites, 124 tests** (all passing, no Docker required).
-
-Integration tests (`packages/api/tests/integration/`) require live Docker
-services and are intentionally not run in CI by default.
+Run `pnpm -r test` for unit tests. Database integration tests require a separate disposable PostgreSQL database. Never use a production database for tests.

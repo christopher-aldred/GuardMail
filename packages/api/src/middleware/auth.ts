@@ -24,13 +24,35 @@ export interface AuthEnv {
   Variables: { auth: AuthContext };
 }
 
-export function signToken(payload: { userId: string }): string {
+interface SessionClaims {
+  userId: string;
+  iat?: number;
+  mcpScope?: 'mail' | 'mail.read';
+}
+
+// Keep delegated sessions out of admin, credential, billing and account
+// operations, even if their owner is an administrator.
+export function allowsMcpRequest(scope: string, method: string, path: string): boolean {
+  if (scope !== 'mail' && scope !== 'mail.read') return false;
+  if (method === 'GET' && /^\/api\/(emails\/(inbox|spam|quarantine)|settings\/subscription)$/.test(path)) return true;
+  if (scope === 'mail.read') return false;
+  if (method === 'GET' || method === 'PUT') {
+    if (/^\/api\/settings\/(spam|security)$/.test(path)) return true;
+  }
+  if (method === 'GET' || method === 'DELETE') return /^\/api\/emails\/[a-f0-9-]{36}$/i.test(path);
+  return method === 'POST' && (
+    path === '/api/emails/send' ||
+    /^\/api\/(emails\/[a-f0-9-]{36}\/move-to-inbox|attachments\/[a-f0-9-]{36}\/download-url)$/i.test(path)
+  );
+}
+
+export function signToken(payload: SessionClaims): string {
   const options: SignOptions = { expiresIn: EXPIRES_IN as unknown as number };
   return jwt.sign(payload, getSecret(), options);
 }
 
-export function verifyToken(token: string): { userId: string } {
-  return jwt.verify(token, getSecret()) as { userId: string };
+export function verifyToken(token: string): SessionClaims {
+  return jwt.verify(token, getSecret()) as SessionClaims;
 }
 
 function stripUser(row: {
@@ -59,11 +81,14 @@ export const requireAuth = createMiddleware<AuthEnv>(async (c, next) => {
   if (!match) {
     throw new HTTPException(401, { message: 'Missing or invalid Authorization header' });
   }
-  let payload: { userId: string; iat?: number };
+  let payload: SessionClaims;
   try {
-    payload = verifyToken(match[1]) as { userId: string; iat?: number };
+    payload = verifyToken(match[1]);
   } catch {
     throw new HTTPException(401, { message: 'Invalid or expired token' });
+  }
+  if (payload.mcpScope !== undefined && !allowsMcpRequest(payload.mcpScope, c.req.method, c.req.path)) {
+    throw new HTTPException(403, { message: 'Outside delegated mail permissions' });
   }
   const user = await userRepository.findById(payload.userId);
   if (!user) throw new HTTPException(401, { message: 'User no longer exists' });
@@ -81,7 +106,7 @@ export const requireAuth = createMiddleware<AuthEnv>(async (c, next) => {
     }
   }
 
-  c.set('auth', { user: stripUser(user), token: match[1], isApiKey: false });
+  c.set('auth', { user: stripUser(user), token: match[1], isApiKey: payload.mcpScope !== undefined });
   await next();
 });
 

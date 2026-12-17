@@ -119,7 +119,13 @@ authRoutes.post('/login', async (c) => {
   // Record this login for admin "unique logins past 24h" stats.
   await userRepository.setLastLogin(user.id);
 
-  const token = signToken({ userId: user.id });
+  // The hosted MCP service requests a restricted backend session. An
+  // ordinary login never needs to expose an API key to the OAuth service.
+  const mcpScope = c.req.header('x-guardmail-mcp-scope');
+  if (mcpScope !== undefined && mcpScope !== 'mail' && mcpScope !== 'mail.read') {
+    throw new HTTPException(400, { message: 'Invalid MCP scope' });
+  }
+  const token = signToken({ userId: user.id, mcpScope });
   const body: ApiResponse<{ user: UserPublic; token: string }> = {
     success: true,
     data: { user: toPublic(user), token },
