@@ -6,11 +6,10 @@ import {
   BotIcon,
   MailIcon,
   LockIcon,
-  BugIcon,
+  CodeIcon,
   ArrowRightIcon,
   DocIcon,
   TerminalIcon,
-  CodeIcon,
   CheckIcon,
 } from "../components/Icons";
 import { PublicNav } from "../components/PublicNav";
@@ -24,34 +23,33 @@ const MCP_URL = "https://mcp.aiguard.email/mcp";
 const features = [
   {
     Icon: ScanIcon,
-    title: "LLM Guard Protection",
-    desc: "Every email field — from, to, subject, body, attachments — scanned for prompt injection, jailbreak attempts, and toxicity.",
+    title: "Prompt injection detection",
+    desc: "LLM Guard checks messages for hidden instructions that could mislead your agent.",
   },
   {
-    Icon: BugIcon,
-    title: "ClamAV Scanning",
-    comingSoon: true,
-    desc: "All inbound attachments scanned for viruses and malware before reaching your inbox.",
+    Icon: CodeIcon,
+    title: "REST API",
+    desc: "Send mail and check your inbox from your own application over HTTP.",
   },
   {
     Icon: BanIcon,
-    title: "Spam Filtering",
-    desc: "Configurable keyword rules, allow/block lists, and sensitivity levels per user.",
+    title: "Spam filtering",
+    desc: "Choose which senders to trust, block keywords and adjust filter sensitivity.",
   },
   {
     Icon: BotIcon,
-    title: "MCP Server",
+    title: "MCP server",
     desc: "Connect AI agents directly to your mailbox via the Model Context Protocol.",
   },
   {
     Icon: MailIcon,
-    title: "Custom Email Address",
+    title: "Dedicated mailbox",
     desc: "Get your own @aiguard.email address with full send and receive support.",
   },
   {
     Icon: LockIcon,
-    title: "Quarantine System",
-    desc: "Suspicious emails are quarantined, not delivered — you decide what to release.",
+    title: "Quarantine",
+    desc: "Review flagged messages separately and decide which ones to release.",
   },
 ];
 
@@ -60,105 +58,84 @@ export function LandingPage() {
   const navigate = useNavigate();
   const [busyTier, setBusyTier] = useState<string | null>(null);
 
+  const [checkoutError, setCheckoutError] = useState(false);
+  const [copyStatus, setCopyStatus] = useState("");
+
+  async function copyUrl() {
+    try {
+      await navigator.clipboard.writeText(MCP_URL);
+      setCopyStatus("Copied");
+    } catch {
+      setCopyStatus("Select and copy the URL manually.");
+    }
+  }
+
   async function subscribe(tier: string) {
     if (!user) {
       navigate(`/register?tier=${tier}`);
       return;
     }
+    setCheckoutError(false);
     setBusyTier(tier);
     try {
       const { url } = await api.startCheckout(tier);
       window.location.href = url;
     } catch {
+      setCheckoutError(true);
       setBusyTier(null);
     }
   }
 
   return (
-    <div className="min-h-screen bg-gray-900 text-gray-100 relative">
-      {/* Animated background */}
-      <div className="hero-bg" />
-      <div className="hero-grid" />
-
-      <div className="relative z-10">
-        {/* Nav */}
-        <PublicNav />
-
-        {/* Hero */}
-        <section className="max-w-5xl mx-auto px-6 pt-20 pb-12 text-center">
-          <div className="fade-up" style={{ animationDelay: "0.1s" }}>
-            <span className="inline-flex items-center gap-2 text-xs font-medium text-blue-300 bg-blue-950/40 border border-blue-800/50 rounded-full px-3 py-1 mb-6">
-              <span className="w-1.5 h-1.5 rounded-full bg-blue-400 pulse-ring" />
-              LLM Guard + Spam Filter + MCP Integration
-            </span>
-          </div>
-          <h1
-            className="text-4xl md:text-6xl z-50 font-bold mb-6 text-transparent bg-clip-text bg-gradient-to-r from-blue-400 via-indigo-400 to-purple-500 text-shimmer fade-up"
-            style={{ animationDelay: "0.15s" }}
-          >
-            Secure AI Agent Email
-          </h1>
-          <p
-            className="text-lg md:text-xl text-gray-400 mb-8 max-w-2xl mx-auto fade-up"
-            style={{ animationDelay: "0.25s" }}
-          >
-            Empower your AI agent without exposing it to attackers. Protection
-            against prompt-injection, viruses and spam. Connect your AI agents
-            via MCP for secure, scanned email access.
-          </p>
-          <div
-            className="flex flex-col sm:flex-row gap-4 justify-center fade-up"
-            style={{ animationDelay: "0.35s" }}
-          >
-            <Link
-              to="/register"
-              className="bg-blue-600 hover:bg-blue-700 px-6 py-3 rounded-lg text-white font-medium transition flex items-center justify-center gap-2"
-            >
-              Create your mailbox <ArrowRightIcon size={18} />
-            </Link>
-            <a
-              href="#mcp"
-              className="border border-gray-700 hover:border-gray-600 px-6 py-3 rounded-lg text-gray-300 font-medium transition flex items-center justify-center gap-2"
-            >
-              <BotIcon size={18} /> Add to your AI agent
+    <div className="min-h-screen bg-[#070e1d] text-gray-100">
+      <PublicNav />
+      <main>
+        <section className="mx-auto max-w-7xl px-6 lg:px-12 grid lg:grid-cols-2 items-center pt-14 lg:py-14">
+          <div className="text-center lg:text-left">
+            <a href="#mcp" className="inline-flex items-center gap-2 text-sm text-blue-200 border border-blue-400/25 bg-blue-500/10 rounded-full px-3 py-1.5 hover:border-blue-400">
+              <TerminalIcon size={16} /> MCP integration <ArrowRightIcon size={14} />
             </a>
+            <h1 className="text-[clamp(2.55rem,6.1vw,4.85rem)] leading-[1.04] tracking-[-0.055em] font-bold mt-6 mb-5 text-white">
+              Secure email<br />for <span className="text-blue-400">AI agents.</span>
+            </h1>
+            <p className="text-lg lg:text-xl leading-relaxed text-slate-300 max-w-lg mx-auto lg:mx-0">
+              Give your agent a dedicated mailbox. Connect over MCP and screen incoming messages for prompt injection and spam.
+            </p>
+            <div className="flex flex-col sm:flex-row gap-3 justify-center lg:justify-start mt-8">
+              <Link to={user ? "/app/inbox" : "/register"} className="bg-blue-600 hover:bg-blue-700 px-5 py-3 rounded-lg text-white font-semibold flex items-center justify-center gap-2">
+                {user ? "Open inbox" : "Create free mailbox"} <ArrowRightIcon size={18} />
+              </Link>
+              <Link to="/docs" className="border border-white/20 bg-white/5 hover:border-blue-400 px-5 py-3 rounded-lg font-medium flex items-center justify-center gap-2">
+                <DocIcon size={18} /> Read the docs
+              </Link>
+            </div>
           </div>
+          <img className="w-full max-w-lg lg:max-w-none mx-auto" src="/secure-mail.svg" width="600" height="480" alt="" />
         </section>
 
-        {/* Features */}
-        <section className="max-w-5xl mx-auto px-6 py-12">
-          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
-            {features.map((f, i) => (
-              <div
-                key={f.title}
-                className="glow-card bg-gray-800/40 border border-gray-700/50 rounded-xl p-6 fade-up relative"
-                style={{ animationDelay: `${0.1 * i}s` }}
-              >
-                {f.comingSoon && (
-                  <span className="absolute top-4 right-4 text-[10px] font-semibold uppercase tracking-wider text-yellow-400 bg-yellow-950/40 border border-yellow-800/50 rounded-full px-2 py-0.5">
-                    Coming soon
-                  </span>
-                )}
-                <div className="text-blue-400 mb-3">
-                  <f.Icon size={28} />
-                </div>
-                <h3 className="font-semibold mb-2 text-gray-100">{f.title}</h3>
-                <p className="text-sm text-gray-400">{f.desc}</p>
+        <section aria-label="Mailbox features" className="max-w-7xl mx-auto px-6 lg:px-12 py-8">
+          <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {features.map((f) => (
+              <div key={f.title} className="bg-slate-800/40 border border-white/10 rounded-2xl p-6 lg:p-7">
+                <div className="text-blue-400 mb-4"><f.Icon size={30} /></div>
+                <h2 className="font-semibold text-xl tracking-tight mb-2">{f.title}</h2>
+                <p className="text-slate-400 leading-relaxed">{f.desc}</p>
               </div>
             ))}
           </div>
         </section>
 
         {/* Pricing */}
-        <section id="pricing" className="max-w-5xl mx-auto px-6 py-16">
+        <section id="pricing" className="max-w-7xl mx-auto px-6 lg:px-12 py-16">
           <h2 className="text-2xl md:text-3xl font-bold mb-3 text-center text-gray-100">
             Simple pricing
           </h2>
           <p className="text-gray-400 text-center mb-10 max-w-xl mx-auto">
-            Start free. Upgrade when your AI agents need more volume. Pricing is
-            a simple per-1,000-email rate, capped at each tier’s monthly
-            allowance.
+            Start free. Upgrade when your agent needs more email.
           </p>
+          {checkoutError && (
+            <p role="alert" className="text-red-300 mb-6 text-center">Checkout could not start. Please try again.</p>
+          )}
           <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
             {TIER_CARDS.filter((t) => !t.hidden).map((t) => {
               const isFree = t.id === "free";
@@ -176,7 +153,7 @@ export function LandingPage() {
                       Available
                     </span>
                   )}
-                  {!t.available && (
+                  {!t.available && t.id !== "custom" && (
                     <span className="absolute -top-2.5 left-4 text-[10px] font-semibold uppercase tracking-wide bg-amber-600/80 text-white rounded px-2 py-0.5">
                       Coming soon
                     </span>
@@ -202,10 +179,10 @@ export function LandingPage() {
                   </ul>
                   {isFree ? (
                     <Link
-                      to="/register"
+                      to={user ? "/app/inbox" : "/register"}
                       className="mt-5 block text-center bg-blue-600 hover:bg-blue-700 px-4 py-2.5 rounded-lg text-white font-medium transition"
                     >
-                      Get started
+                      {user ? "Open inbox" : "Get started"}
                     </Link>
                   ) : t.available && t.id !== "custom" ? (
                     <button
@@ -227,7 +204,7 @@ export function LandingPage() {
               );
             })}
           </div>
-          <p className="text-center text-xs text-gray-500 mt-6">
+          <p className="text-center text-xs text-gray-400 mt-6">
             Start free, upgrade when you need more. For the Custom plan, email{" "}
             <a
               href="mailto:help@aiguard.email"
@@ -246,38 +223,38 @@ export function LandingPage() {
             Agent
           </h2>
           <p className="text-gray-400 text-center mb-8">
-            Add AI Guard Mail to Open Claw, Hermes, Claude, or any
-            MCP-compatible agent.
+            Add AI Guard Mail to an MCP client that supports custom HTTP headers.
           </p>
 
           <div className="bg-gray-800/40 border border-gray-700/50 rounded-xl p-6 space-y-6">
             <div>
               <h3 className="text-sm font-semibold text-gray-300 mb-2">
-                MCP Server URL
+                MCP server URL
               </h3>
               <div className="flex items-center gap-2">
                 <code className="flex-1 bg-gray-900 border border-gray-700/50 rounded-lg px-3 py-2 text-sm text-green-400 overflow-x-auto">
                   {MCP_URL}
                 </code>
                 <button
-                  onClick={() => navigator.clipboard.writeText(MCP_URL)}
+                  onClick={copyUrl}
                   className="bg-gray-700 hover:bg-gray-600 px-3 py-2 rounded-lg text-sm text-gray-300 transition"
                 >
                   Copy
                 </button>
               </div>
+              <p role="status" className="text-sm text-slate-300">{copyStatus}</p>
             </div>
 
             <div>
               <h3 className="text-sm font-semibold text-gray-300 mb-2">
                 API Key (required for authentication)
               </h3>
-              <p className="text-sm text-gray-500">
+              <p className="text-sm text-gray-400">
                 Generate an API key from{" "}
-                <Link to="/register" className="text-blue-400 hover:underline">
-                  the API section
+                <Link to={user ? "/app/api" : "/register"} className="text-blue-400 hover:underline">
+                  {user ? "the API section" : "your account’s API section"}
                 </Link>{" "}
-                after registering, then pass it as the{" "}
+                and pass it as the{" "}
                 <code className="text-green-400">x-api-key</code> header.
               </p>
             </div>
@@ -302,7 +279,7 @@ export function LandingPage() {
 
             <div>
               <h3 className="text-sm font-semibold text-gray-300 mb-3 flex items-center gap-2">
-                <TerminalIcon size={16} /> Available MCP Tools
+                <TerminalIcon size={16} /> Example MCP tools
               </h3>
               <div className="grid sm:grid-cols-2 gap-2">
                 {[
@@ -324,8 +301,8 @@ export function LandingPage() {
                     key={t.name}
                     className="bg-gray-900 border border-gray-700/50 rounded-lg px-3 py-2"
                   >
-                    <code className="text-xs text-blue-400">{t.name}</code>
-                    <p className="text-xs text-gray-500">{t.desc}</p>
+                    <code className="text-xs break-all text-blue-400">{t.name}</code>
+                    <p className="text-xs text-gray-400">{t.desc}</p>
                   </div>
                 ))}
               </div>
@@ -333,12 +310,12 @@ export function LandingPage() {
 
             <div className="pt-4 border-t border-gray-700/50">
               <Link
-                to="/register"
+                to={user ? "/app/api" : "/register"}
                 className="block text-center bg-blue-600 hover:bg-blue-700 px-6 py-3 rounded-lg text-white font-medium transition"
               >
                 Get your API key →
               </Link>
-              <p className="text-center text-sm text-gray-500 mt-3">
+              <p className="text-center text-sm text-gray-400 mt-3">
                 Need help? Email{" "}
                 <a
                   href="mailto:help@aiguard.email"
@@ -351,9 +328,8 @@ export function LandingPage() {
           </div>
         </section>
 
-        {/* Footer */}
-        <Footer />
-      </div>
+      </main>
+      <Footer />
     </div>
   );
 }

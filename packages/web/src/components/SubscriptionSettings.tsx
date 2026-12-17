@@ -42,7 +42,6 @@ export const TIER_CARDS: {
       "3,000 emails / month",
       "100 emails / day",
       "LLM Guard prompt-injection scanning",
-      "ClamAV virus scanning",
       "Spam filter + quarantine",
       "MCP server access",
     ],

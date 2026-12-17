@@ -1,39 +1,18 @@
-import { useEffect, useState, type FormEvent } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
 import { PublicNav } from '../components/PublicNav';
-import { api } from '../api';
-import { TIER_CARDS } from '../components/SubscriptionSettings';
+import { useAuthRedirect } from '../hooks/useAuthRedirect';
 
 export function LoginPage() {
   const { user, login } = useAuth();
-  const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
-  const tier = searchParams.get('tier');
-  const tierCard = TIER_CARDS.find((t) => t.id === tier && t.available) ?? null;
+  const { tier, tierCard } = useAuthRedirect(user?.id);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  // Redirect already-authenticated users. Must run in an effect —
-  // calling navigate()/setState during render throws in React Router v6
-  // and leaves a blank screen.
-  useEffect(() => {
-    if (!user) return;
-    if (tierCard) {
-      setLoading(true);
-      api
-        .startCheckout(tier!)
-        .then(({ url }) => { window.location.href = url; })
-        .catch(() => { navigate('/settings'); })
-        .finally(() => setLoading(false));
-    } else {
-      navigate('/app/inbox', { replace: true });
-    }
-  }, [user, tierCard, tier, navigate]);
-
-  if (user) return null;
+  if (user) return <p role="status" className="p-6 text-center">Redirecting…</p>;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -41,13 +20,6 @@ export function LoginPage() {
     setLoading(true);
     try {
       await login(username, password);
-      // Carry a queued Subscribe intent through to Stripe Checkout.
-      if (tierCard) {
-        const { url } = await api.startCheckout(tier!);
-        window.location.href = url;
-        return;
-      }
-      setTimeout(() => navigate('/app/inbox'), 50);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login failed');
     } finally {

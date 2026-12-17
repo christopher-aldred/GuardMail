@@ -4,9 +4,12 @@
  */
 import type { ApiResponse } from '@guardmail/shared';
 
-const BASE =
-  (typeof window !== 'undefined' && (window as unknown as { __GUARDMAIL_API_URL__?: string }).__GUARDMAIL_API_URL__) ||
-  'http://localhost:3000';
+const configuredBase =
+  (typeof window !== 'undefined' && (window as unknown as { __GUARDMAIL_API_URL__?: string }).__GUARDMAIL_API_URL__);
+// Docker replaces the placeholder at startup. Local Vite can leave it intact.
+const BASE = configuredBase && configuredBase !== '%VITE_API_URL%'
+  ? configuredBase
+  : 'http://localhost:3000';
 
 function token() {
   return localStorage.getItem('guardmail_token') ?? '';

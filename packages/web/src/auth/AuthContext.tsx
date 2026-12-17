@@ -19,10 +19,20 @@ interface AuthState {
 const AuthContext = createContext<AuthState>(null as any);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [token, setToken] = useState<string | null>(localStorage.getItem('guardmail_token'));
-  const [user, setUser] = useState<AuthUser | null>(() => {
+  const [{ token, user }, setSession] = useState<Pick<AuthState, "token" | "user">>(() => {
+    const token = localStorage.getItem('guardmail_token');
     const raw = localStorage.getItem('guardmail_user');
-    return raw ? (JSON.parse(raw) as AuthUser) : null;
+    if (token && raw) {
+      try {
+        const user = JSON.parse(raw);
+        if (['id', 'username', 'customEmail', 'role'].every(key => typeof user?.[key] === 'string')) {
+          return { token, user: user as AuthUser };
+        }
+      } catch {
+        // The persistence effect below clears malformed or incomplete sessions.
+      }
+    }
+    return { token: null, user: null };
   });
   const [ready, setReady] = useState(false);
 
@@ -34,22 +44,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setReady(true);
   }, [token, user]);
 
-  // NOTE: we write the token to localStorage *imperatively* here, not
-  // via the useEffect below. The effect only runs after React commits
-  // the render, but callers (e.g. RegisterPage/LoginPage) invoke
-  // api.startCheckout() on the very next line after `await login()` /
-  // `await register()`. The api client reads the JWT from localStorage
-  // synchronously, so the deferred effect would be too late — for a
-  // brand-new user localStorage would still be empty and the checkout
-  // request would go out unauthenticated (401), dropping the Stripe
-  // redirect. Writing here makes the token available immediately.
+  // Child checkout effects can run before the provider's persistence effect.
+  // Store credentials before updating state so the API client sees the new JWT.
   const login = async (username: string, password: string) => {
     const res = await api.login({ username, password });
     const u: AuthUser = { id: res.user.id, username: res.user.username, customEmail: res.user.customEmail, role: res.user.role };
     localStorage.setItem('guardmail_token', res.token);
     localStorage.setItem('guardmail_user', JSON.stringify(u));
-    setToken(res.token);
-    setUser(u);
+    setSession({ token: res.token, user: u });
   };
 
   const register = async (username: string, email: string, password: string) => {
@@ -57,15 +59,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const u: AuthUser = { id: res.user.id, username: res.user.username, customEmail: res.customEmail, role: res.user.role };
     localStorage.setItem('guardmail_token', res.token);
     localStorage.setItem('guardmail_user', JSON.stringify(u));
-    setToken(res.token);
-    setUser(u);
+    setSession({ token: res.token, user: u });
   };
 
   const logout = () => {
     localStorage.removeItem('guardmail_token');
     localStorage.removeItem('guardmail_user');
-    setToken(null);
-    setUser(null);
+    setSession({ token: null, user: null });
   };
 
   return <AuthContext.Provider value={{ user, token, ready, login, register, logout }}>{children}</AuthContext.Provider>;

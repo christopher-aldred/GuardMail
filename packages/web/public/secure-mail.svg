@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 480" fill="none">
+  <defs>
+    <radialGradient id="aura">
+      <stop stop-color="#236bff" stop-opacity=".6"/>
+      <stop offset="1" stop-color="#194cec" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="glass" x2=".65" y2="1">
+      <stop stop-color="#5ab4ff"/><stop offset=".27" stop-color="#2767e7"/>
+      <stop offset=".8" stop-color="#102776"/><stop offset="1" stop-color="#080f3a"/>
+    </linearGradient>
+    <linearGradient id="edge" x2="1" y2=".75">
+      <stop stop-color="#215cff"/><stop offset=".32" stop-color="#e2ffff"/>
+      <stop offset=".68" stop-color="#448aff"/><stop offset="1" stop-color="#c1edff"/>
+    </linearGradient>
+    <linearGradient id="metal" x2=".1" y2="1">
+      <stop stop-color="#fff"/><stop offset=".55" stop-color="#bdeaff"/><stop offset="1" stop-color="#5495ff"/>
+    </linearGradient>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="1" fill="#75adff" opacity=".38"/>
+    </pattern>
+    <filter id="glow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="6"/>
+    </filter>
+    <g id="tracks" stroke="#4181ff">
+      <path d="M0 222h70l66 66h120M20 298h58l62 62h140M98 108l88 88h60M0 172h82l56 56h130M24 382h58l38 38h52l80-80M192 36v66l36 36" opacity=".42"/>
+      <path d="M15 222h55l49 49M76 298h2l62 62h20" stroke="url(#edge)" stroke-width="2"/>
+      <g fill="#9ddcff" stroke-width="2"><circle cx="70" cy="222" r="4"/><circle cx="98" cy="108" r="3"/><circle cx="140" cy="360" r="4"/><circle cx="192" cy="36" r="3"/></g>
+    </g>
+    <rect id="mail" width="318" height="213" rx="23"/>
+    <path id="seal" d="M0-92Q38-65 83-61V-9Q83 68 0 104Q-83 68-83-9V-61Q-38-65 0-92Z"/>
+    <path id="tick" d="M-33 0l23 24 46-50" stroke-linejoin="round" stroke-linecap="round" stroke-width="14"/>
+  </defs>
+  <ellipse cx="300" cy="240" rx="300" ry="240" fill="url(#aura)"/>
+  <rect x="35" y="36" width="530" height="410" fill="url(#dots)"/>
+  <use href="#tracks"/><use href="#tracks" transform="translate(600 480) rotate(180)"/>
+  <g transform="translate(126 143) rotate(-11) skewX(-6)">
+    <use href="#mail" stroke="#247aff" stroke-width="18" filter="url(#glow)"/>
+    <use href="#mail" x="8" y="9" fill="#133395" stroke="#4679ff" stroke-width="3"/>
+    <use href="#mail" fill="url(#glass)" stroke="url(#edge)" stroke-width="3"/>
+    <path d="M5 203l130-98h52l126 98" stroke="url(#edge)" stroke-width="2" fill="url(#glass)"/>
+    <path d="M2 23l139 111q18 14 36 0L316 23" stroke="#051847" stroke-width="10" filter="url(#glow)"/>
+    <path d="M1 22Q2 1 24 1h270q22 0 23 21L177 129q-18 14-36 0Z" fill="url(#glass)" stroke="url(#edge)" stroke-width="3"/>
+    <rect x="7" y="7" width="304" height="199" rx="17" stroke="#c3efff" opacity=".4"/>
+  </g>
+  <g transform="translate(402 285) rotate(9)">
+    <use href="#seal" y="10" fill="#071242" stroke="#5597ff" stroke-width="9"/>
+    <use href="#seal" fill="url(#metal)" stroke="white" stroke-width="3"/>
+    <use href="#seal" transform="scale(.88)" fill="url(#glass)" stroke="#15399a" stroke-width="3"/>
+    <use href="#seal" transform="scale(.82)" stroke="#b0dfff" stroke-width="2"/>
+    <use href="#tick" stroke="#6cefff" filter="url(#glow)"/>
+    <use href="#tick" stroke="white"/>
+  </g>
+</svg>
