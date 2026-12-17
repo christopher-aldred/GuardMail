@@ -1,5 +1,5 @@
 import { NavLink, Outlet, useNavigate, Link } from 'react-router-dom';
-import { useState } from 'react';
+import { useRef } from 'react';
 import { useAuth } from './auth/AuthContext';
 import {
   ShieldIcon, InboxIcon, SendIcon, PencilIcon, BanIcon, LockIcon,
@@ -24,7 +24,7 @@ const adminNavItems = [
 export default function App() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
-  const [mobileOpen, setMobileOpen] = useState(false);
+  const mobileMenu = useRef<HTMLDialogElement>(null);
 
   const handleLogout = () => {
     logout();
@@ -85,72 +85,77 @@ export default function App() {
           <span className="font-bold">AI Guard Mail</span>
         </Link>
         <button
-          onClick={() => setMobileOpen(!mobileOpen)}
+          aria-label="Open navigation"
+          aria-haspopup="dialog"
+          onClick={() => mobileMenu.current?.showModal()}
           className="p-2 rounded-lg hover:bg-gray-700"
         >
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            {mobileOpen
-              ? <path d="M6 18L18 6M6 6l12 12" />
-              : <path d="M3 12h18M3 6h18M3 18h18" />}
+          <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M3 12h18M3 6h18M3 18h18" />
           </svg>
         </button>
       </div>
 
       {/* Mobile Sidebar */}
-      {mobileOpen && (
-        <div className="md:hidden fixed inset-0 z-40 bg-black/50" onClick={() => setMobileOpen(false)}>
-          <div
-            className="absolute right-0 top-0 bottom-0 w-64 bg-gray-800 border-l border-gray-700/50 p-4 flex flex-col"
-            onClick={(e) => e.stopPropagation()}
+      <dialog
+        ref={mobileMenu}
+        aria-label="Navigation"
+        className="m-0 ml-auto h-full max-h-full w-64 bg-gray-800 text-gray-100 backdrop:bg-black/50 overflow-y-auto"
+        onClick={e => { if (e.target === e.currentTarget) mobileMenu.current?.close(); }}
+      >
+        <div className="min-h-full p-4 flex flex-col">
+          <button
+            className="self-end p-2 mb-3 rounded-lg hover:bg-gray-700"
+            onClick={() => mobileMenu.current?.close()}
           >
-            <div className="mb-6 mt-12" />
-            <nav className="flex flex-col gap-1 flex-1">
-              {navItems.map((item) => (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  className={linkClass}
-                  onClick={() => setMobileOpen(false)}
-                >
-                  <item.Icon size={18} />
-                  <span>{item.label}</span>
-                </NavLink>
-              ))}
-              {user?.role === 'admin' && adminNavItems.map((item) => (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  className={linkClass}
-                  onClick={() => setMobileOpen(false)}
-                >
-                  <item.Icon size={18} />
-                  <span>{item.label}</span>
-                </NavLink>
-              ))}
-              <Link
-                to="/docs"
-                className="flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-gray-400 hover:text-white hover:bg-gray-800 transition"
-                onClick={() => setMobileOpen(false)}
+            Close
+          </button>
+          <nav className="flex flex-col gap-1 flex-1">
+            {navItems.map((item) => (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                className={linkClass}
+                onClick={() => mobileMenu.current?.close()}
               >
-                <DocIcon size={18} />
-                <span>Docs</span>
-              </Link>
-            </nav>
-            <div className="border-t border-gray-700/50 pt-4 mt-4">
-              {user && (
-                <p className="text-xs text-gray-500 mb-2 px-3 truncate">{user.customEmail}</p>
-              )}
-              <button
-                onClick={handleLogout}
-                className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-gray-400 hover:text-white hover:bg-gray-800 transition"
+                <item.Icon size={18} />
+                <span>{item.label}</span>
+              </NavLink>
+            ))}
+            {user?.role === 'admin' && adminNavItems.map((item) => (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                className={linkClass}
+                onClick={() => mobileMenu.current?.close()}
               >
-                <LogOutIcon size={18} />
-                <span>Log out</span>
-              </button>
-            </div>
+                <item.Icon size={18} />
+                <span>{item.label}</span>
+              </NavLink>
+            ))}
+            <Link
+              to="/docs"
+              className="flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-gray-400 hover:text-white hover:bg-gray-800 transition"
+              onClick={() => mobileMenu.current?.close()}
+            >
+              <DocIcon size={18} />
+              <span>Docs</span>
+            </Link>
+          </nav>
+          <div className="border-t border-gray-700/50 pt-4 mt-4">
+            {user && (
+              <p className="text-xs text-gray-500 mb-2 px-3 truncate">{user.customEmail}</p>
+            )}
+            <button
+              onClick={handleLogout}
+              className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-gray-400 hover:text-white hover:bg-gray-800 transition"
+            >
+              <LogOutIcon size={18} />
+              <span>Log out</span>
+            </button>
           </div>
         </div>
-      )}
+      </dialog>
 
       {/* Main Content */}
       <main className="flex-1 overflow-auto pt-14 md:pt-0">
