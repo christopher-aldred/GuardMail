@@ -32,7 +32,7 @@ async function req<T>(method: string, path: string, body?: unknown): Promise<T> 
 }
 
 export const api = {
-  register: (i: { username: string; email: string; password: string }) =>
+  register: (i: { username: string; email: string; password: string; ref?: string }) =>
     req<{ user: { id: string; username: string; customEmail: string; role: string }; token: string; customEmail: string }>('POST', '/api/auth/register', i),
   login: (i: { username: string; password: string }) =>
     req<{ user: { id: string; username: string; customEmail: string; role: string }; token: string }>('POST', '/api/auth/login', i),
@@ -198,4 +198,17 @@ export const api = {
     req<{ message: string }>('POST', `/api/admin/users/${id}/enable`),
   adminDeleteUser: (id: string) =>
     req<{ message: string }>('DELETE', `/api/admin/users/${id}`),
+  adminSendReferralReminder: () =>
+    req<{ total: number; sent: number; failed: number }>('POST', '/api/admin/referral-reminder'),
+  getReferral: () =>
+    req<{
+      referralCode: string | null;
+      referralLink: string;
+      referralsTotal: number;
+      referralsVerified: number;
+      referralHobbyUntil: string | null;
+      referralHobbyActive: boolean;
+      rewardDays: number;
+      maxAccountsPerIp: number;
+    }>('GET', '/api/referral'),
 };

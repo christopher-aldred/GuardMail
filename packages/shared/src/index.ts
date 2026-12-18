@@ -24,6 +24,24 @@ export interface User {
 	role: UserRole; // Authorization role
 	disabled: boolean; // Admin-disabled accounts cannot log in
 	lastLoginAt?: Date | null; // Last successful login timestamp
+	// --- Referral program ---
+	// Stable, shareable code used to build the user's referral link
+	// (e.g. https://aiguard.email/register?ref=ABCD1234). Generated at
+	// registration so it is available as soon as the user verifies.
+	referralCode?: string | null;
+	// The referrer's user id when this account signed up via a referral
+	// link. Null for organic sign-ups. Set once at registration.
+	referredBy?: string | null;
+	// IP address the account registered from. Used only to enforce the
+	// per-IP anti-abuse cap on the referral scheme (max 3 accounts per IP).
+	signupIp?: string | null;
+	// When the account currently enjoys Hobby tier as a referral reward.
+	// While in the future AND the stored `tier` is `free`, the account's
+	// *effective* tier is `hobby` (see effectiveTierOf). This lets the
+	// reward expire automatically — no background job needed — and stacks
+	// with a paid Stripe subscription (paid tier always wins once `tier`
+	// is no longer `free`).
+	referralHobbyUntil?: Date | null;
 	// --- Custom domain (hobby + pro + custom tiers only) ---
 	customDomain?: string | null; // Associated custom domain
 	customDomainStatus?: CustomDomainStatus | null; // Verification status
@@ -234,6 +252,36 @@ export function tierHasBrandingFooter(tier: Tier): boolean {
 	return TIERS[tier]?.hasBrandingFooter ?? false;
 }
 
+/**
+ * The tier an account effectively experiences, accounting for the
+ * referral reward (3 months of Hobby for free).
+ *
+ * Rule: while `referralHobbyUntil` is in the future AND the account's
+ * stored `tier` is still `free` (i.e. they have not separately paid for
+ * Hobby/Pro/Custom via Stripe), the account is treated as `hobby`.
+ * Once the reward lapses, or once they upgrade to a paid tier, the
+ * stored `tier` takes over. This means:
+ *   - No background job is needed to expire the reward — it lapses
+ *     automatically once the timestamp passes.
+ *   - A rewarded user who later subscribes to Hobby/Pro via Stripe is
+ *     not downgraded: their paid `tier` (≠ `free`) is returned directly.
+ *
+ * Accepts either a Date or an ISO string for `referralHobbyUntil` so it
+ * works on freshly-loaded DB rows and on serialized payloads alike.
+ */
+export function effectiveTierOf(user: {
+	tier?: Tier | null;
+	referralHobbyUntil?: Date | string | null;
+}): Tier {
+	const stored = (user.tier ?? "free") as Tier;
+	if (stored !== "free") return stored;
+	const until = user.referralHobbyUntil;
+	if (!until) return "free";
+	const ms = new Date(until).getTime();
+	if (Number.isNaN(ms) || ms <= Date.now()) return "free";
+	return "hobby";
+}
+
 // ---------------------------------------------------------------------------
 // Custom domain association (hobby + pro + custom tiers)
 // ---------------------------------------------------------------------------
@@ -264,6 +312,26 @@ export interface CustomDomainInfo {
 	records?: ResendDomainRecord[] | null;
 	verifiedAt?: Date | null;
 	createdAt?: Date | null;
+}
+
+/** Referral program status for the current user (GET /api/referral). */
+export interface ReferralInfo {
+	/** The user's stable, shareable referral code. */
+	referralCode: string | null;
+	/** Full shareable link: `${WEB_URL}/register?ref=<code>`. */
+	referralLink: string;
+	/** Total sign-ups attributed to this user's link (verified + unverified). */
+	referralsTotal: number;
+	/** Sign-ups via this user's link that have also verified their email. */
+	referralsVerified: number;
+	/** When the current Hobby reward expires (null if none active). */
+	referralHobbyUntil: string | null;
+	/** True when the Hobby reward is currently active (in the future). */
+	referralHobbyActive: boolean;
+	/** Number of days the Hobby reward lasts per successful referral. */
+	rewardDays: number;
+	/** Max accounts allowed per signup IP under the anti-abuse cap. */
+	maxAccountsPerIp: number;
 }
 
 /** Subscription info returned by the API for the current user. */

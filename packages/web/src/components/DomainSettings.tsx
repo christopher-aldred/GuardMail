@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
+import { useT } from '../i18n';
 import { GlobeIcon, CheckIcon, RefreshIcon, TrashIcon } from './Icons';
 
 interface DnsRecord {
@@ -21,6 +22,7 @@ interface DomainInfo {
 }
 
 export function DomainSettings({ tier, allowsDomain }: { tier: string; allowsDomain: boolean }) {
+  const t = useT();
   const [info, setInfo] = useState<DomainInfo | null>(null);
   const [domainInput, setDomainInput] = useState('');
   const [loading, setLoading] = useState(false);
@@ -36,7 +38,7 @@ export function DomainSettings({ tier, allowsDomain }: { tier: string; allowsDom
       const res = await api.getCustomDomain();
       setInfo(res);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load custom domain');
+      setError(e instanceof Error ? e.message : t('domain.failedToLoad'));
     } finally {
       setLoading(false);
     }
@@ -51,7 +53,7 @@ export function DomainSettings({ tier, allowsDomain }: { tier: string; allowsDom
     setNotice(null);
     const domain = domainInput.trim().toLowerCase();
     if (!domain) {
-      setError('Enter a domain (e.g. example.com)');
+      setError(t('domain.enterDomain'));
       return;
     }
     setVerifying(true);
@@ -59,9 +61,9 @@ export function DomainSettings({ tier, allowsDomain }: { tier: string; allowsDom
       const res = await api.setCustomDomain(domain);
       setInfo(res);
       setDomainInput('');
-      setNotice('Domain registered. Publish the DNS records below, then click “Verify now”.');
+      setNotice(t('domain.registeredNotice'));
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to associate domain');
+      setError(e instanceof Error ? e.message : t('domain.failedToAssociate'));
     } finally {
       setVerifying(false);
     }
@@ -75,14 +77,14 @@ export function DomainSettings({ tier, allowsDomain }: { tier: string; allowsDom
       const res = await api.verifyCustomDomain();
       setInfo(res);
       if (res.status === 'verified') {
-        setNotice('Domain verified! Your email address is now ' + `${res.domain}.`);
+        setNotice(t('domain.verifiedNotice', { domain: res.domain }));
       } else if (res.status === 'rejected') {
-        setError('Verification failed. Double-check the DNS records and try again.');
+        setError(t('domain.verifyFailed'));
       } else {
-        setNotice('Still pending. Make sure the DNS records are published, then try again.');
+        setNotice(t('domain.stillPending'));
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Verification check failed');
+      setError(e instanceof Error ? e.message : t('domain.verifyCheckFailed'));
     } finally {
       setVerifying(false);
     }
@@ -91,24 +93,24 @@ export function DomainSettings({ tier, allowsDomain }: { tier: string; allowsDom
   const remove = async () => {
     setError(null);
     setNotice(null);
-    if (!confirm('Remove your custom domain? Your address will revert to the default domain.')) return;
+    if (!confirm(t('domain.removeConfirm'))) return;
     setRemoving(true);
     try {
       const res = await api.removeCustomDomain();
       setInfo(null);
       setNotice(res.message);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to remove domain');
+      setError(e instanceof Error ? e.message : t('domain.failedToRemove'));
     } finally {
       setRemoving(false);
     }
   };
 
   return (
-    <div className="bg-gray-800/50 border border-gray-700/50 rounded-xl p-6 space-y-4">
+    <div className="bg-gray-800/50 border border-gray-700/50 rounded-xl p-5 space-y-4">
       <div className="flex items-center gap-2">
         <GlobeIcon size={18} className="text-blue-400" />
-        <h3 className="font-semibold text-gray-100">Custom Domain</h3>
+        <h2 className="text-base font-semibold text-gray-100">{t('domain.title')}</h2>
         {info && (
           <span
             className={`ml-auto text-xs font-medium px-2.5 py-1 rounded-full border ${
@@ -119,7 +121,7 @@ export function DomainSettings({ tier, allowsDomain }: { tier: string; allowsDom
                   : 'bg-amber-950/40 border-amber-800/40 text-amber-300'
             }`}
           >
-            {info.status}
+            {t(`domain.status${info.status.charAt(0).toUpperCase()}${info.status.slice(1)}`)}
           </span>
         )}
       </div>
@@ -127,29 +129,23 @@ export function DomainSettings({ tier, allowsDomain }: { tier: string; allowsDom
       {!allowsDomain ? (
         <div className="text-sm text-gray-400 space-y-2">
           <p>
-            Custom domains are available on the <span className="text-gray-200 font-medium">Hobby</span>,{' '}
-            <span className="text-gray-200 font-medium">Pro</span>, and{' '}
-            <span className="text-gray-200 font-medium">Custom</span> plans. Your current plan is{' '}
-            <span className="text-gray-200 font-medium capitalize">{tier}</span>.
+            {t('domain.notAvailable', { tier })}
           </p>
           <p className="text-gray-500">
-            Upgrade to send and receive mail from your own domain (e.g.{' '}
-            <code className="text-green-400 px-1">you@yourdomain.com</code>).
+            {t('domain.upgradePrompt')}
           </p>
         </div>
       ) : (
         <>
           <p className="text-sm text-gray-400">
-            Send and receive mail from{' '}
-            <code className="text-green-400 px-1">yourname@yourdomain.com</code> instead of the default
-            domain. We verify ownership through DNS records.
+            {t('domain.description')}
           </p>
 
           {error && <p className="text-red-400 text-sm bg-red-950/50 rounded-lg px-3 py-2">{error}</p>}
           {notice && <p className="text-green-400 text-sm bg-green-950/40 rounded-lg px-3 py-2">{notice}</p>}
 
           {loading ? (
-            <p className="text-gray-500 text-sm">Loading…</p>
+            <p className="text-gray-500 text-sm">{t('common.loading')}</p>
           ) : info ? (
             <div className="space-y-4">
               <div className="flex items-center gap-2">
@@ -160,16 +156,16 @@ export function DomainSettings({ tier, allowsDomain }: { tier: string; allowsDom
                   onClick={verify}
                   disabled={verifying || info.status === 'verified'}
                   className="bg-blue-600 hover:bg-blue-700 px-3 py-2.5 rounded-lg text-sm text-white transition flex items-center gap-1 disabled:opacity-50"
-                  title="Verify now"
+                  title={t('domain.verifyNow')}
                 >
                   <RefreshIcon size={16} className={verifying ? 'animate-spin' : ''} />
-                  Verify now
+                  {t('domain.verifyNow')}
                 </button>
                 <button
                   onClick={remove}
                   disabled={removing}
                   className="bg-gray-700 hover:bg-gray-600 px-3 py-2.5 rounded-lg text-sm text-gray-300 transition disabled:opacity-50"
-                  title="Remove domain"
+                  title={t('common.delete')}
                 >
                   {removing ? <RefreshIcon size={16} className="animate-spin" /> : <TrashIcon size={16} />}
                 </button>
@@ -177,7 +173,7 @@ export function DomainSettings({ tier, allowsDomain }: { tier: string; allowsDom
 
               {info.status === 'verified' && (
                 <p className="text-sm text-green-300 flex items-center gap-1.5">
-                  <CheckIcon size={16} /> Verified — your email address is now{' '}
+                  <CheckIcon size={16} /> {t('domain.verifiedLine')}{' '}
                   <code className="text-green-400 px-1">{info.domain}</code>.
                 </p>
               )}
@@ -185,15 +181,15 @@ export function DomainSettings({ tier, allowsDomain }: { tier: string; allowsDom
               {info.records && info.records.length > 0 && info.status !== 'verified' && (
                 <div className="bg-gray-900/50 border border-gray-700/50 rounded-lg overflow-hidden">
                   <div className="px-4 py-2 text-xs text-gray-400 border-b border-gray-700/50">
-                    Publish these DNS records at your domain registrar:
+                    {t('domain.publishRecords')}
                   </div>
                   <div className="overflow-x-auto">
                     <table className="w-full text-xs">
                       <thead>
                         <tr className="text-gray-500 border-b border-gray-700/40">
-                          <th className="text-left font-medium px-3 py-2">Type</th>
-                          <th className="text-left font-medium px-3 py-2">Name</th>
-                          <th className="text-left font-medium px-3 py-2">Value</th>
+                          <th className="text-left font-medium px-3 py-2">{t('domain.type')}</th>
+                          <th className="text-left font-medium px-3 py-2">{t('domain.name')}</th>
+                          <th className="text-left font-medium px-3 py-2">{t('domain.value')}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -228,7 +224,7 @@ export function DomainSettings({ tier, allowsDomain }: { tier: string; allowsDom
                 disabled={verifying}
                 className="bg-blue-600 hover:bg-blue-700 px-4 py-2.5 rounded-lg text-white text-sm font-medium transition disabled:opacity-50 flex items-center gap-2"
               >
-                <GlobeIcon size={16} /> {verifying ? 'Adding…' : 'Add domain'}
+                <GlobeIcon size={16} /> {verifying ? t('domain.adding') : t('domain.addDomain')}
               </button>
             </div>
           )}

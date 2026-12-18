@@ -1,4 +1,6 @@
 import { Link } from "react-router-dom";
+import { LanguageSwitcher } from "./LanguageSwitcher";
+import { useT } from "../i18n";
 
 /**
  * Shared public-site footer.
@@ -8,22 +10,38 @@ import { Link } from "react-router-dom";
  * bar, per the site layout) alongside the tagline.
  */
 export function Footer() {
+  const t = useT();
   return (
     <footer className="border-t border-gray-800/60 px-6 py-8 text-center text-sm text-gray-500">
       <div className="flex flex-col sm:flex-row items-center justify-center gap-3 sm:gap-6">
-        <p>AI Guard Mail — Secure AI agent email with LLM Guard protection</p>
+        <p>{t("brand.tagline")}</p>
         <Link
           to="/contact"
           className="text-gray-400 hover:text-white transition underline-offset-4 hover:underline"
         >
-          Contact us
+          {t("footer.contact")}
         </Link>
         <Link
-          to="https://smithery.ai/servers/afluffysquirrel/mail-guard"
+          to="/privacy"
           className="text-gray-400 hover:text-white transition underline-offset-4 hover:underline"
         >
-          Smithery
+          {t("footer.privacy")}
         </Link>
+        <Link
+          to="/terms"
+          className="text-gray-400 hover:text-white transition underline-offset-4 hover:underline"
+        >
+          {t("footer.terms")}
+        </Link>
+        <Link
+          to="https://smithery.ai/servers/aldred/guard-mail"
+          className="text-gray-400 hover:text-white transition underline-offset-4 hover:underline"
+        >
+          {t("footer.smithery")}
+        </Link>
+      </div>
+      <div className="mt-5 flex justify-center">
+        <LanguageSwitcher variant="ghost" />
       </div>
     </footer>
   );

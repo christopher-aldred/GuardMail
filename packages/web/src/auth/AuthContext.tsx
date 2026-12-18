@@ -12,7 +12,7 @@ interface AuthState {
   token: string | null;
   ready: boolean;
   login: (username: string, password: string) => Promise<void>;
-  register: (username: string, email: string, password: string) => Promise<void>;
+  register: (username: string, email: string, password: string, ref?: string) => Promise<void>;
   logout: () => void;
 }
 
@@ -54,8 +54,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setSession({ token: res.token, user: u });
   };
 
-  const register = async (username: string, email: string, password: string) => {
-    const res = await api.register({ username, email, password });
+  const register = async (username: string, email: string, password: string, ref?: string) => {
+    const res = await api.register({ username, email, password, ref });
     const u: AuthUser = { id: res.user.id, username: res.user.username, customEmail: res.customEmail, role: res.user.role };
     localStorage.setItem('guardmail_token', res.token);
     localStorage.setItem('guardmail_user', JSON.stringify(u));

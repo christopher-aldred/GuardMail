@@ -12,8 +12,15 @@ import { userRepository, spamFilterConfigRepository, passwordResetTokenRepositor
 import { signToken, requireAuth } from '../middleware/auth';
 import type { AuthEnv } from '../middleware/auth';
 import { loginSchema, registerSchema, forgotPasswordSchema, resetPasswordSchema, verifyEmailSchema, deleteAccountSchema } from './schemas';
-import { sendPasswordResetEmail, sendVerificationEmail } from '../services/mail';
+import { sendPasswordResetEmail, sendVerificationEmail, sendReferralShareEmail, sendReferralRewardEmail, sendReferralUsedEmail } from '../services/mail';
 import { isReservedUsername } from '../services/reserved-addresses';
+import {
+  generateReferralCode,
+  resolveSignupIp,
+  referralLink,
+  REFERRAL_HOBBY_DAYS,
+  MAX_ACCOUNTS_PER_IP,
+} from '../services/referral';
 
 export const authRoutes = new Hono();
 
@@ -40,7 +47,7 @@ authRoutes.post('/register', async (c) => {
   if (!parsed.success) {
     throw new HTTPException(400, { message: parsed.error.issues[0]?.message ?? 'Invalid input' });
   }
-  const { username, email, password } = parsed.data;
+  const { username, email, password, ref } = parsed.data;
 
   // Reject usernames whose mailbox is reserved for AI Guard service use
   // (e.g. help, support, contact, info, admin, postmaster). The custom
@@ -65,6 +72,47 @@ authRoutes.post('/register', async (c) => {
   const verifyRawToken = randomBytes(32).toString('hex');
   const verifyTokenHash = createHash('sha256').update(verifyRawToken).digest('hex');
 
+  // --- Referral attribution (best-effort, anti-abuse gated) ----------
+  // A `ref` code only counts toward the referral scheme when:
+  //   - the referrer exists and has verified their email, and
+  //   - the new account's signup IP has fewer than MAX_ACCOUNTS_PER_IP
+  //     accounts already registered from it (limits the scheme to
+  //     3 accounts per IP — the explicit anti-abuse cap).
+  // A bad/stale code is silently ignored so a broken link never blocks
+  // sign-up; we simply log the reason. Same-network referrals (e.g. two
+  // people in one household, or a manual test from one machine) DO
+  // count, bounded by the per-IP cap — we deliberately do not block
+  // same-IP referrals, only cap the total accounts per IP.
+  const signupIp = resolveSignupIp(c) || null;
+  let referredBy: string | null = null;
+  let referrerForNotify: { id: string; email: string; username: string } | null = null;
+  if (ref) {
+    const referrer = await userRepository.findByReferralCode(ref);
+    if (!referrer) {
+      console.warn(`[auth] referral: unknown ref code '${ref}' — ignored`);
+    } else if (!referrer.emailVerifiedAt) {
+      console.warn(`[auth] referral: referrer '${referrer.username}' not verified — ignored`);
+    } else {
+      const ipCount = signupIp ? await userRepository.countBySignupIp(signupIp) : 0;
+      if (signupIp && ipCount >= MAX_ACCOUNTS_PER_IP) {
+        console.warn(
+          `[auth] referral: signup IP '${signupIp}' already has ${ipCount} accounts (cap ${MAX_ACCOUNTS_PER_IP}) — referral not credited`,
+        );
+      } else {
+        referredBy = referrer.id;
+        referrerForNotify = { id: referrer.id, email: referrer.email, username: referrer.username };
+      }
+    }
+  }
+
+  // Generate a unique referral code for the new account, retrying on the
+  // (very unlikely) unique-index collision.
+  let referralCode = generateReferralCode();
+  for (let attempt = 0; attempt < 4; attempt++) {
+    if (!(await userRepository.findByReferralCode(referralCode))) break;
+    referralCode = generateReferralCode();
+  }
+
   const user = await userRepository.create({
     username,
     email,
@@ -72,6 +120,9 @@ authRoutes.post('/register', async (c) => {
     passwordHash,
     apiKey: uuid(), // generate MCP API key on registration
     emailVerifyTokenHash: verifyTokenHash,
+    referralCode,
+    referredBy,
+    signupIp,
   });
   await spamFilterConfigRepository.createDefault(user!.id);
 
@@ -86,6 +137,17 @@ authRoutes.post('/register', async (c) => {
     username,
     verifyToken: verifyRawToken,
   }).catch((e) => console.error('[auth] verification email failed:', e));
+
+  // Notify the referrer that their link was used (best-effort). The
+  // reward itself is granted when the new account verifies its email.
+  if (referrerForNotify) {
+    await sendReferralUsedEmail({
+      to: referrerForNotify.email,
+      username: referrerForNotify.username,
+      referredUsername: username,
+      rewardDays: REFERRAL_HOBBY_DAYS,
+    }).catch((e) => console.error('[auth] referral used email failed:', e));
+  }
 
   const token = signToken({ userId: user!.id });
   const body: ApiResponse<{ user: UserPublic; token: string; customEmail: string }> = {
@@ -228,7 +290,36 @@ authRoutes.post('/verify-email', async (c) => {
   if (!user) {
     throw new HTTPException(400, { message: 'Invalid or expired verification token' });
   }
-  await userRepository.setEmailVerified(user.id);
+  const verified = await userRepository.verifyEmailAndCreditReferral(user.id, tokenHash, REFERRAL_HOBBY_DAYS);
+  if (!verified) throw new HTTPException(400, { message: 'Invalid or expired verification token' });
+  const { user: verifiedUser, referrer } = verified;
+
+  // --- Referral program: second email + referrer reward -------------
+  // (1) The user just verified — send them the "second email" with their
+  //     trackable sharing link. Best-effort; flow continues on failure.
+  // (2) If this account was referred, grant the referrer the Hobby reward
+  //     (stacking onto any existing reward) and notify them.
+  if (verifiedUser?.referralCode) {
+    await sendReferralShareEmail({
+      to: verifiedUser.email,
+      username: verifiedUser.username,
+      referralCode: verifiedUser.referralCode,
+      referralLink: referralLink(verifiedUser.referralCode),
+      rewardDays: REFERRAL_HOBBY_DAYS,
+      maxAccountsPerIp: MAX_ACCOUNTS_PER_IP,
+    }).catch((e) => console.error('[auth] referral share email failed:', e));
+  }
+
+  if (referrer?.referralHobbyUntil) {
+    await sendReferralRewardEmail({
+      to: referrer.email,
+      username: referrer.username,
+      referredUsername: verifiedUser.username,
+      rewardDays: REFERRAL_HOBBY_DAYS,
+      referralHobbyUntil: referrer.referralHobbyUntil,
+    }).catch((e) => console.error('[auth] referral reward email failed:', e));
+  }
+
   return c.json({
     success: true,
     data: { message: 'Email verified successfully. Your daily sending limit is now 100 emails/day.' },

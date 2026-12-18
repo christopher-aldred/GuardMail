@@ -89,9 +89,10 @@ graph TB
 | ------ | ------------------------ | --------------------------- | ---- |
 | POST   | `/api/auth/register`     | Register new user           | No   |
 | POST   | `/api/auth/login`        | Login, get JWT              | No   |
-| GET    | `/api/emails/inbox`      | List inbox emails           | JWT  |
-| GET    | `/api/emails/spam`       | List spam emails            | JWT  |
-| GET    | `/api/emails/quarantine` | List quarantined emails     | JWT  |
+| GET    | `/api/emails/inbox`      | List inbox emails (optional `since`/`until` date range) | JWT  |
+| GET    | `/api/emails/spam`       | List spam emails (optional `since`/`until` date range)  | JWT  |
+| GET    | `/api/emails/quarantine` | List quarantined emails (optional `since`/`until` date range) | JWT  |
+| GET    | `/api/emails/search`     | Search emails by subject/body and/or date range (SQL LIKE; `%`/`_` wildcards, no regex) | JWT/API key |
 | POST   | `/api/emails/send`       | Send email                  | JWT  |
 | GET    | `/api/emails/:id`        | Get email details           | JWT  |
 | DELETE | `/api/emails/:id`        | Delete email                | JWT  |
@@ -104,6 +105,8 @@ graph TB
 | DELETE | `/api/settings/domain`   | Remove custom domain         | JWT  |
 | GET    | `/api/settings/security` | Get outbound LLM Guard toggle | JWT  |
 | PUT    | `/api/settings/security` | Update outbound LLM Guard toggle | JWT  |
+| GET    | `/api/referral`         | Referral link + reward status     | JWT  |
+| POST   | `/api/admin/referral-reminder` | Manually send referral reminders (admin) | JWT+admin |
 | GET    | `/api/health`            | Health check                | No   |
 
 ### 2. MCP Server
@@ -120,6 +123,7 @@ graph TB
 | `list_inbox`           | List inbox emails with scan results      | `{ limit?: number, offset?: number }`                                                 |
 | `list_spam`            | List spam-filtered emails                | `{ limit?: number, offset?: number }`                                                 |
 | `list_quarantine`      | List LLM Guard/ClamAV quarantined emails | `{ limit?: number, offset?: number }`                                                 |
+| `search_emails`       | Search emails by subject/body and/or received-at date range (case-insensitive SQL LIKE; `%`/`_` are wildcards, no regex) | `{ status?, subject?, body?, since?, until?, limit?, offset? }` |
 | `get_email`            | Get email details with full scan report  | `{ emailId: string }`                                                                 |
 | `move_to_inbox`        | Manually release a quarantined/spam email back to the inbox (scan results preserved; content stays redacted for MCP if LLM Guard/ClamAV failed) | `{ emailId: string }` |
 | `register_user`        | Register a new user                      | `{ username: string, email: string, password: string }`                               |

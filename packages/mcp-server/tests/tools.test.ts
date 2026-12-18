@@ -12,6 +12,7 @@ describe('MCP tools', () => {
         'list_inbox',
         'list_spam',
         'list_quarantine',
+        'search_emails',
         'get_email',
         'register_user',
         'update_spam_settings',
@@ -21,7 +22,7 @@ describe('MCP tools', () => {
         'move_to_inbox',
       ]),
     );
-    expect(names.length).toBe(11);
+    expect(names.length).toBe(12);
   });
 
   it('each tool has a JSON Schema input schema with descriptions', () => {
@@ -158,5 +159,102 @@ describe('MCP tools', () => {
   it('exposes a guardmail://subscription resource', () => {
     const uris = resources.map((r) => r.uri);
     expect(uris).toContain('guardmail://subscription');
+  });
+
+  describe('search_emails', () => {
+    it('documents the SQL LIKE wildcard behavior in its schema', () => {
+      const search = tools.find((t) => t.name === 'search_emails')!;
+      const desc = search.description.toLowerCase();
+      expect(desc).toMatch(/wildcard/);
+      expect(desc).toMatch(/no regex/);
+      const props = (search.inputSchema as any).properties ?? {};
+      for (const key of ['subject', 'body']) {
+        const d = String(props[key]?.description ?? '').toLowerCase();
+        expect(d).toMatch(/wildcard/);
+        expect(d).toMatch(/no regex/);
+      }
+    });
+
+    it('forwards subject/body/status/since/until/limit/offset to the API client', async () => {
+      const captured: Record<string, unknown> = {};
+      const rows = [
+        { id: '11111111-1111-1111-1111-111111111111', status: 'inbox', body: 'invoice', scanResults: [{ scanner: 'llm-guard', passed: true }] },
+      ];
+      const client = {
+        searchEmails: async (opts: Record<string, unknown>) => {
+          Object.assign(captured, opts);
+          return rows;
+        },
+      } as unknown as ApiClient;
+      const search = tools.find((t) => t.name === 'search_emails')!;
+      const out = JSON.parse(
+        await search.handler(client, {
+          status: 'inbox',
+          subject: 'invoice',
+          since: '2026-01-01T00:00:00.000Z',
+          until: '2026-02-01T00:00:00.000Z',
+          limit: 25,
+          offset: 5,
+        }),
+      );
+      expect(out.success).toBe(true);
+      expect((out.data as unknown[]).length).toBe(1);
+      expect(captured).toEqual({
+        status: 'inbox',
+        subject: 'invoice',
+        body: undefined,
+        since: '2026-01-01T00:00:00.000Z',
+        until: '2026-02-01T00:00:00.000Z',
+        limit: 25,
+        offset: 5,
+      });
+    });
+
+    it('requires at least one search criterion (rejects an empty object)', async () => {
+      const search = tools.find((t) => t.name === 'search_emails')!;
+      const out = JSON.parse(await search.handler({ searchEmails: async () => [] } as any, {}));
+      expect(out.success).toBe(false);
+      expect(out.error.code).toBe('VALIDATION');
+      expect(out.error.message).toMatch(/subject, body, since, or until/i);
+    });
+
+    it('accepts a date-range-only search (no subject/body)', async () => {
+      const client = { searchEmails: async () => [] } as unknown as ApiClient;
+      const search = tools.find((t) => t.name === 'search_emails')!;
+      const out = JSON.parse(
+        await search.handler(client, { since: '2026-01-01T00:00:00.000Z' }),
+      );
+      expect(out.success).toBe(true);
+    });
+
+    it('rejects a malformed ISO date with VALIDATION', async () => {
+      const search = tools.find((t) => t.name === 'search_emails')!;
+      const out = JSON.parse(
+        await search.handler({ searchEmails: async () => [] } as any, { since: 'not-a-date' }),
+      );
+      expect(out.success).toBe(false);
+      expect(out.error.code).toBe('VALIDATION');
+    });
+
+    it('rejects an unknown status value with VALIDATION', async () => {
+      const search = tools.find((t) => t.name === 'search_emails')!;
+      const out = JSON.parse(
+        await search.handler({ searchEmails: async () => [] } as any, { status: 'bogus', subject: 'x' }),
+      );
+      expect(out.success).toBe(false);
+      expect(out.error.code).toBe('VALIDATION');
+    });
+
+    it('surfaces API errors as structured errors (code + status)', async () => {
+      const client = {
+        searchEmails: async () => {
+          throw new ApiError('429', 'Rate limited', 429);
+        },
+      } as unknown as ApiClient;
+      const search = tools.find((t) => t.name === 'search_emails')!;
+      const out = JSON.parse(await search.handler(client, { subject: 'invoice' }));
+      expect(out.success).toBe(false);
+      expect(out.error).toEqual({ code: '429', message: 'Rate limited', status: 429 });
+    });
   });
 });

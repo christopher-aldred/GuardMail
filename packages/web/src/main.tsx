@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import './index.css';
 import { AuthProvider, useAuth } from './auth/AuthContext';
+import { I18nProvider } from './i18n';
 import App from './App';
 import { LandingPage } from './pages/LandingPage';
 import { LoginPage } from './pages/LoginPage';
@@ -29,6 +30,8 @@ import { SentPage } from './pages/SentPage';
 import { ScanningPage } from './pages/ScanningPage';
 import { VerifyEmailPage } from './pages/VerifyEmailPage';
 import { ContactPage } from './pages/ContactPage';
+import { PrivacyPage } from './pages/PrivacyPage';
+import { TermsPage } from './pages/TermsPage';
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
   const { token } = useAuth();
@@ -38,6 +41,7 @@ function RequireAuth({ children }: { children: React.ReactNode }) {
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
+    <I18nProvider>
     <AuthProvider>
       <BrowserRouter>
         <Routes>
@@ -56,6 +60,8 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
           <Route path="/docs/api" element={<RestApiPage />} />
           <Route path="/verify-email" element={<VerifyEmailPage />} />
           <Route path="/contact" element={<ContactPage />} />
+          <Route path="/privacy" element={<PrivacyPage />} />
+          <Route path="/terms" element={<TermsPage />} />
           <Route path="/app" element={<RequireAuth><App /></RequireAuth>}>
             <Route index element={<Navigate to="/app/inbox" replace />} />
             <Route path="inbox" element={<InboxPage />} />
@@ -72,5 +78,6 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
         </Routes>
       </BrowserRouter>
     </AuthProvider>
+    </I18nProvider>
   </React.StrictMode>,
 );

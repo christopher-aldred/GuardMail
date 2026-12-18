@@ -1,9 +1,11 @@
 import { useEffect, useState, useCallback } from 'react';
 import { api } from '../api';
+import { useT } from '../i18n';
 import { EmailList } from '../components/EmailList';
 import { SendIcon } from '../components/Icons';
 
 export function SentPage() {
+  const t = useT();
   const [emails, setEmails] = useState<unknown[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -17,7 +19,7 @@ export function SentPage() {
         ].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
         setEmails(all);
       })
-      .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load'))
+      .catch((e) => setError(e instanceof Error ? e.message : t('common.failedToLoad')))
       .finally(() => setLoading(false));
   }, []);
 
@@ -29,8 +31,8 @@ export function SentPage() {
 
   return (
     <div className="p-4 md:p-6 max-w-4xl mx-auto">
-      <h1 className="text-xl font-bold mb-4 text-gray-100 flex items-center gap-2"><SendIcon size={20} className="text-blue-400" /> Sent</h1>
-      {loading && <p className="text-gray-500">Loading…</p>}
+      <h1 className="text-xl font-bold mb-4 text-gray-100 flex items-center gap-2"><SendIcon size={20} className="text-blue-400" /> {t('app.sent')}</h1>
+      {loading && <p className="text-gray-500">{t('common.loading')}</p>}
       {error && <p className="text-red-400">{error}</p>}
       {!loading && !error && <EmailList emails={emails as any} />}
     </div>

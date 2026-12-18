@@ -7,8 +7,8 @@
  *
  * Scan results are persisted for auditing.
  */
-import type { EmailStatus, ScanResult, ScanVerdict, Tier } from '@guardmail/shared';
-import { applyBrandingFooter } from '@guardmail/shared';
+import type { EmailStatus, ScanResult, ScanVerdict } from '@guardmail/shared';
+import { applyBrandingFooter, effectiveTierOf } from '@guardmail/shared';
 import { attachmentRepository, spamFilterConfigRepository, userRepository } from '../db';
 import { llmGuardClient, toScanResult as llmToScanResult } from './llm-guard';
 import { clamavClient, toScanResult as clamToScanResult, type ClamavOutcome } from './clamav';
@@ -184,7 +184,7 @@ async function processClaim(email: Claim): Promise<ScanVerdict> {
     // Paid tiers remove it. The footer is appended AFTER scanning so it
     // never forms part of the user content evaluated by LLM Guard.
     const owner = await userRepository.findById(email.userId);
-    const tier = (owner?.tier ?? 'free') as Tier;
+    const tier = effectiveTierOf(owner ?? { tier: 'free' });
     const { text, html } = applyBrandingFooter(
       email.body,
       email.bodyHtml ?? undefined,

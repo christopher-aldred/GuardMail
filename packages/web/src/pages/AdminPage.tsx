@@ -1,6 +1,7 @@
 import { useEffect, useState, useCallback } from 'react';
 import { api } from '../api';
 import { useAuth } from '../auth/AuthContext';
+import { useT } from '../i18n';
 import { ChartIcon, TrashIcon, BanIcon, CheckIcon } from '../components/Icons';
 
 interface Stats {
@@ -84,6 +85,7 @@ function StatCard({
 
 export function AdminPage() {
   const { user: me } = useAuth();
+  const t = useT();
   const [stats, setStats] = useState<Stats | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -104,13 +106,15 @@ export function AdminPage() {
 
   const [actionError, setActionError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [reminderBusy, setReminderBusy] = useState(false);
+  const [reminderResult, setReminderResult] = useState<string | null>(null);
 
   const loadStats = useCallback(() => {
     setLoading(true);
     api
       .getAdminStats()
       .then((s) => setStats(s))
-      .catch((e) => setError(e.message ?? 'Failed to load stats'))
+      .catch((e) => setError(e.message ?? t('common.failedToLoad')))
       .finally(() => setLoading(false));
   }, []);
 
@@ -185,7 +189,7 @@ export function AdminPage() {
       }
       loadStats();
     } catch (e) {
-      setActionError((e as Error).message ?? 'Failed to disable user');
+      setActionError((e as Error).message ?? t('admin.failedDisable'));
     }
   };
 
@@ -198,7 +202,7 @@ export function AdminPage() {
       }
       loadStats();
     } catch (e) {
-      setActionError((e as Error).message ?? 'Failed to enable user');
+      setActionError((e as Error).message ?? t('admin.failedEnable'));
     }
   };
 
@@ -216,7 +220,23 @@ export function AdminPage() {
       }
       loadStats();
     } catch (e) {
-      setActionError((e as Error).message ?? 'Failed to delete user');
+      setActionError((e as Error).message ?? t('admin.failedDelete'));
+    }
+  };
+
+  const handleSendReferralReminder = async () => {
+    setActionError('');
+    setReminderBusy(true);
+    setReminderResult(null);
+    try {
+      const res = await api.adminSendReferralReminder();
+      setReminderResult(
+        `Sent ${res.sent} / ${res.total} (failed ${res.failed})`,
+      );
+    } catch (e) {
+      setActionError((e as Error).message ?? 'Failed to send reminders');
+    } finally {
+      setReminderBusy(false);
     }
   };
 
@@ -226,7 +246,7 @@ export function AdminPage() {
   if (loading) {
     return (
       <div className="p-4 md:p-6 max-w-5xl mx-auto">
-        <p className="text-gray-400">Loading stats…</p>
+        <p className="text-gray-400">{t('admin.loadingStats')}</p>
       </div>
     );
   }
@@ -243,20 +263,35 @@ export function AdminPage() {
     <div className="p-4 md:p-6 max-w-5xl mx-auto space-y-6">
       <h1 className="text-xl font-bold text-gray-100 flex items-center gap-2">
         <ChartIcon size={22} className="text-blue-400" />
-        Admin Dashboard
+        {t('admin.title')}
       </h1>
+      <div className="flex flex-wrap items-center gap-3">
+        <button
+          onClick={handleSendReferralReminder}
+          disabled={reminderBusy}
+          className="inline-flex items-center gap-2 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-60 text-white text-sm font-medium px-3 py-2 transition"
+        >
+          {reminderBusy ? 'Sending…' : 'Send referral reminders'}
+        </button>
+        {reminderResult && (
+          <span className="text-xs text-green-400">{reminderResult}</span>
+        )}
+      </div>
+      {actionError && !activeTab && (
+        <p className="text-xs text-red-400">{actionError}</p>
+      )}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <StatCard
-          label="User accounts"
+          label={t('admin.userAccounts')}
           value={stats!.totalUsers}
-          sub="All registered accounts — click to view"
+          sub={t('admin.userAccountsSub')}
           active={activeTab === 'users'}
           onClick={() => openTab('users')}
         />
         <StatCard
-          label="Unique logins (24h)"
+          label={t('admin.uniqueLogins')}
           value={stats!.uniqueLogins24h}
-          sub="Distinct users who signed in in the past 24 hours"
+          sub={t('admin.uniqueLoginsSub')}
           active={activeTab === 'logins'}
           onClick={() => openTab('logins')}
         />
@@ -304,6 +339,7 @@ export function AdminPage() {
                 <thead>
                   <tr className="text-left text-xs text-gray-400 border-b border-gray-700/50">
                     <th className="py-2 pr-3">Username</th>
+                    <th className="py-2 pr-3">Sign-up email</th>
                     <th className="py-2 pr-3">Custom email</th>
                     <th className="py-2 pr-3">Tier</th>
                     <th className="py-2 pr-3">Role</th>
@@ -321,6 +357,7 @@ export function AdminPage() {
                     return (
                       <tr key={u.id} className="border-b border-gray-800/60">
                         <td className="py-2 pr-3 text-gray-100">{u.username}</td>
+                        <td className="py-2 pr-3 text-gray-300">{u.email}</td>
                         <td className="py-2 pr-3 text-gray-300">{u.customEmail}</td>
                         <td className="py-2 pr-3 text-gray-400">{u.tier}</td>
                         <td className="py-2 pr-3 text-gray-400">{u.role}</td>

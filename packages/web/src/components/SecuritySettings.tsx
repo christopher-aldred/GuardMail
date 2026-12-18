@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
+import { useT } from '../i18n';
 import { ShieldIcon } from './Icons';
 
 /**
@@ -10,6 +11,7 @@ import { ShieldIcon } from './Icons';
  * so incoming mail is still checked before it reaches the inbox.
  */
 export function SecuritySettings() {
+  const t = useT();
   const [enabled, setEnabled] = useState<boolean | null>(null);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -18,11 +20,11 @@ export function SecuritySettings() {
     api
       .getSecuritySettings()
       .then((s) => setEnabled(s.llmGuardOutboundEnabled))
-      .catch((e) => setError(e instanceof Error ? e.message : 'Failed to load'));
+      .catch((e) => setError(e instanceof Error ? e.message : t('common.failedToLoad')));
   }, []);
 
   if (enabled === null) {
-    return <p className="text-gray-500">Loading settings…</p>;
+    return <p className="text-gray-500">{t('common.loading')}</p>;
   }
 
   const save = async () => {
@@ -33,7 +35,7 @@ export function SecuritySettings() {
       setEnabled(res.llmGuardOutboundEnabled);
       setSaved(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save');
+      setError(err instanceof Error ? err.message : t('common.failedToSave'));
     }
   };
 
@@ -43,15 +45,17 @@ export function SecuritySettings() {
         e.preventDefault();
         save();
       }}
-      className="max-w-2xl mx-auto p-4 md:p-6 space-y-4"
+      className="space-y-4"
     >
-      <h1 className="text-lg font-bold text-gray-100 flex items-center gap-2">
-        <ShieldIcon size={20} className="text-blue-400" /> Security Settings
-      </h1>
       {error && <p className="text-red-400 text-sm bg-red-950/50 rounded-lg px-3 py-2">{error}</p>}
-      {saved && <p className="text-green-400 text-sm">Saved.</p>}
+      {saved && <p className="text-green-400 text-sm">{t('common.saved')}</p>}
 
-      <div className="bg-gray-800/50 border border-gray-700/50 rounded-xl p-6 space-y-4">
+      <div className="bg-gray-800/50 border border-gray-700/50 rounded-xl p-5 space-y-4">
+        <div className="flex items-center gap-2">
+          <ShieldIcon size={18} className="text-blue-400" />
+          <h2 className="text-base font-semibold text-gray-100">{t('securitySettings.title')}</h2>
+        </div>
+
         <label className="flex items-start gap-3 cursor-pointer">
           <input
             type="checkbox"
@@ -60,21 +64,16 @@ export function SecuritySettings() {
             className="w-4 h-4 mt-1 accent-blue-600"
           />
           <span className="text-gray-200">
-            <span className="block font-medium">Scan outbound email with LLM Guard</span>
+            <span className="block font-medium">{t('securitySettings.scanOutbound')}</span>
             <span className="block text-sm text-gray-400">
-              When enabled, every email you send is scanned for prompt injection,
-              jailbreak attempts, and toxicity before delivery. Disabling this
-              only affects <strong>outbound</strong> mail — incoming mail is always
-              scanned before it reaches your inbox.
+              {t('securitySettings.scanOutboundDesc')}
             </span>
           </span>
         </label>
 
         {!enabled && (
           <p className="text-amber-300 text-sm bg-amber-950/40 border border-amber-800/40 rounded-lg px-3 py-2">
-            ⚠️ Outbound emails will no longer be checked for prompt-injection
-            payloads before being sent. An agent could relay an injection to a
-            third party. Re-enable this for maximum safety.
+            {t('securitySettings.warning')}
           </p>
         )}
 
@@ -82,7 +81,7 @@ export function SecuritySettings() {
           type="submit"
           className="rounded-lg bg-blue-600 px-6 py-2.5 text-white hover:bg-blue-700 font-medium transition"
         >
-          Save
+          {t('common.save')}
         </button>
       </div>
     </form>

@@ -1,6 +1,6 @@
 {
-  "id": "1c16f7e6-dc14-41b8-aa28-4998afe2f06e",
-  "prevId": "a952fd67-8d49-4cca-9256-b4dc869f5792",
+  "id": "a952fd67-8d49-4cca-9256-b4dc869f5792",
+  "prevId": "50ac316c-16d6-4df5-a194-0cbf17b2e427",
   "version": "6",
   "dialect": "postgresql",
   "tables": {
@@ -41,9 +41,16 @@
         },
         "storage_path": {
           "name": "storage_path",
-          "type": "varchar(512)",
+          "type": "text",
           "primaryKey": false,
-          "notNull": true
+          "notNull": true,
+          "default": "''"
+        },
+        "content": {
+          "name": "content",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "created_at": {
           "name": "created_at",
@@ -393,12 +400,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
-        },
-        "state": {
-          "name": "state",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
         }
       },
       "indexes": {
@@ -605,8 +606,39 @@
           "notNull": true,
           "default": "'user'"
         },
+        "disabled": {
+          "name": "disabled",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
         "last_login_at": {
           "name": "last_login_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "referral_code": {
+          "name": "referral_code",
+          "type": "varchar(32)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "referred_by": {
+          "name": "referred_by",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "signup_ip": {
+          "name": "signup_ip",
+          "type": "varchar(64)",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "referral_hobby_until": {
+          "name": "referral_hobby_until",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
@@ -641,6 +673,13 @@
           "primaryKey": false,
           "notNull": false
         },
+        "llm_guard_outbound_enabled": {
+          "name": "llm_guard_outbound_enabled",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": true
+        },
         "password_changed_at": {
           "name": "password_changed_at",
           "type": "timestamp with time zone",
@@ -661,13 +700,6 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
-        },
-        "llm_guard_outbound_enabled": {
-          "name": "llm_guard_outbound_enabled",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": true
         }
       },
       "indexes": {
@@ -689,6 +721,27 @@
           "name": "users_email_idx",
           "columns": [
             "email"
+          ],
+          "isUnique": false
+        },
+        "users_referral_code_idx": {
+          "name": "users_referral_code_idx",
+          "columns": [
+            "referral_code"
+          ],
+          "isUnique": true
+        },
+        "users_referred_by_idx": {
+          "name": "users_referred_by_idx",
+          "columns": [
+            "referred_by"
+          ],
+          "isUnique": false
+        },
+        "users_signup_ip_idx": {
+          "name": "users_signup_ip_idx",
+          "columns": [
+            "signup_ip"
           ],
           "isUnique": false
         }

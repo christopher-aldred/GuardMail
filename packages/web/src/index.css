@@ -106,6 +106,13 @@ body {
 }
 .pulse-ring { animation: pulseRing 2s ease-out infinite; }
 
+/* Hide scrollbars on horizontal pill navs while keeping scroll */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar { display: none; }
+
 /* Dashed "coming soon" border animation */
 @keyframes dash {
   to { stroke-dashoffset: -20; }

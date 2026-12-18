@@ -16,8 +16,10 @@ import type {
   AdminEmailList,
   AdminEmailSummary,
 } from '@guardmail/shared';
+import { effectiveTierOf } from '@guardmail/shared';
 import type { AuthEnv } from '../middleware/auth';
 import { userRepository, emailRepository } from '../db';
+import { sendReferralReminders } from '../services/referral';
 
 export const adminRoutes = new Hono<AuthEnv>();
 
@@ -45,6 +47,7 @@ function toUserSummary(row: {
   disabled: boolean | null;
   emailVerifiedAt: Date | null;
   lastLoginAt: Date | null;
+  referralHobbyUntil?: Date | null;
   createdAt: Date;
 }): AdminUserSummary {
   return {
@@ -52,7 +55,13 @@ function toUserSummary(row: {
     username: row.username,
     email: row.email,
     customEmail: row.customEmail,
-    tier: row.tier as AdminUserSummary['tier'],
+    // Show the tier the account effectively experiences, so a user
+    // enjoying the referral Hobby reward is listed as Hobby rather than
+    // the stored Free tier.
+    tier: effectiveTierOf({
+      tier: row.tier as AdminUserSummary['tier'],
+      referralHobbyUntil: row.referralHobbyUntil,
+    }) as AdminUserSummary['tier'],
     role: row.role as AdminUserSummary['role'],
     disabled: !!row.disabled,
     emailVerified: !!row.emailVerifiedAt,
@@ -225,4 +234,17 @@ adminRoutes.delete('/users/:id', async (c) => {
     success: true,
     data: { message: 'Account deleted and all associated emails purged' },
   });
+});
+// POST /api/admin/referral-reminder
+// Manually trigger the monthly referral-scheme reminder to every
+// verified, non-disabled Free-tier user. Bypasses the scheduler's
+// once-per-month guard — intended for testing or ad-hoc campaigns.
+// Returns aggregate send counts.
+adminRoutes.post('/referral-reminder', async (c) => {
+  const result = await sendReferralReminders();
+  const body: ApiResponse<{ total: number; sent: number; failed: number }> = {
+    success: true,
+    data: result,
+  };
+  return c.json(body);
 });

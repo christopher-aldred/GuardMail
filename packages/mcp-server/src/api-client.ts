@@ -6,6 +6,7 @@
  */
 import 'dotenv/config';
 import type { ApiResponse } from '@guardmail/shared';
+import type { EmailStatus } from '@guardmail/shared';
 
 const DEFAULT_API_URL = process.env.API_URL ?? 'http://localhost:3000';
 
@@ -130,6 +131,34 @@ export class ApiClient {
   /** Manually move a quarantined or spam email back into the inbox. */
   moveEmailToInbox(id: string) {
     return this.request('POST', `/api/emails/${id}/move-to-inbox`);
+  }
+
+  /**
+   * Case-insensitive subject/body substring search across the caller's
+   * mailbox, optionally scoped to a single `status` and/or narrowed by a
+   * `since`/`until` ISO 8601 received-at date range. Every filter is
+   * optional and combines with AND; omit all of them to list across all
+   * folders. Used by the `search_emails` MCP tool.
+   */
+  searchEmails(opts: {
+    status?: EmailStatus;
+    subject?: string;
+    body?: string;
+    since?: string;
+    until?: string;
+    limit?: number;
+    offset?: number;
+  }) {
+    const params = new URLSearchParams();
+    if (opts.status) params.set('status', opts.status);
+    if (opts.subject) params.set('subject', opts.subject);
+    if (opts.body) params.set('body', opts.body);
+    if (opts.since) params.set('since', opts.since);
+    if (opts.until) params.set('until', opts.until);
+    if (opts.limit != null) params.set('limit', String(opts.limit));
+    if (opts.offset != null) params.set('offset', String(opts.offset));
+    const qs = params.toString();
+    return this.request('GET', `/api/emails/search${qs ? `?${qs}` : ''}`);
   }
 
   /** Mint a short-lived signed download URL for an attachment the caller owns. */

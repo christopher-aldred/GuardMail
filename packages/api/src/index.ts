@@ -11,6 +11,7 @@ import type { ApiResponse } from '@guardmail/shared';
 import { authRoutes } from './auth/routes';
 import { emailRoutes } from './emails/routes';
 import { settingsRoutes } from './settings/routes';
+import { referralRoutes } from './referral/routes';
 import { inboundRoutes } from './inbound/routes';
 import { attachmentRoutes } from './attachments/routes';
 import { resendWebhookRoutes } from './webhooks/resend';
@@ -21,6 +22,7 @@ import { requireAuthOrApiKey, requireAdmin } from './middleware/auth';
 import type { AuthEnv } from './middleware/auth';
 import { closeDb, ensureSchema } from './db';
 import { startWorker } from './services/email-processor';
+import { startScheduler } from './services/scheduler';
 import { llmGuardClient } from './services/llm-guard';
 import { clamavClient } from './services/clamav';
 
@@ -68,6 +70,7 @@ const protectedApi = new Hono<import('./middleware/auth').AuthEnv>();
 protectedApi.use('*', requireAuthOrApiKey);
 protectedApi.route('/emails', emailRoutes);
 protectedApi.route('/settings', settingsRoutes);
+protectedApi.route('/referral', referralRoutes);
 app.route('/api', protectedApi);
 
 // --- Admin-only routes -------------------------------------------------------
@@ -102,6 +105,12 @@ if (require.main === module) {
     // Local inline mode also uses the durable worker so retries survive restarts.
     if ((process.env.EMAIL_WORKER_ENABLED ?? '1') === '1' || process.env.EMAIL_INLINE_PROCESS === '1') {
       startWorker({ shouldStop: () => stopping }).catch((e) => console.error('[api] Worker failed:', e));
+    }
+    // The monthly referral-reminder scheduler runs in the API process so
+    // it doesn't need a separate worker. It's cheap (hourly Redis GET)
+    // and idempotent via a Redis marker. Disable with REFERRAL_REMINDER_ENABLED=0.
+    if (process.env.SCHEDULER_ENABLED !== '0') {
+      startScheduler();
     }
     serve({ fetch: app.fetch, port: PORT, hostname: '0.0.0.0' }, (info) => {
       console.log(`[api] Guardmail API listening on http://localhost:${info.port}`);

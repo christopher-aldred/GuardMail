@@ -52,6 +52,10 @@ export function buildMcpServer(opts: BuildServerOptions): Server {
       inputSchema: t.inputSchema as any,
       ...(t.outputSchema ? { outputSchema: t.outputSchema as any } : {}),
       ...(t.annotations ? { annotations: t.annotations as any } : {}),
+      // `justification` is a Guardmail extension (not part of the MCP
+      // spec) carrying the per-tool access rationale submitted to the
+      // ChatGPT app directory. Standard clients ignore unknown fields.
+      ...(t.justification ? { justification: t.justification } : {}),
     })),
   }));
 

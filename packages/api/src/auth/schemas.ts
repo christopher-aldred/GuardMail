@@ -11,6 +11,10 @@ export const registerSchema = z.object({
     .regex(/^[a-zA-Z0-9._-]+$/, 'Username may only contain letters, digits, . _ -'),
   email: z.string().email().max(255),
   password: z.string().min(8).max(128),
+  // Optional referral code (from a /register?ref=CODE link). Validated
+  // and applied in the register handler; an unknown / invalid code is
+  // silently ignored so a stale link never breaks sign-up.
+  ref: z.string().min(1).max(32).optional(),
 });
 
 export const loginSchema = z.object({

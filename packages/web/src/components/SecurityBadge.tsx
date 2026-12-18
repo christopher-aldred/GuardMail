@@ -1,4 +1,6 @@
 import type { ScanState } from '@guardmail/shared';
+import { useT } from '../i18n';
+
 interface Props {
   state?: ScanState;
   passed?: boolean;
@@ -15,16 +17,17 @@ const variants = {
 };
 
 export function SecurityBadge({ state, passed, riskScore, scanner, label }: Props) {
+  const t = useT();
   let cls = variants.pending;
-  let text = label ?? 'Pending';
+  let text = label ?? t('securityBadge.pending');
   if (state === 'disabled' || state === 'pending') {
-    text = state === 'disabled' ? 'Disabled' : 'Pending';
+    text = state === 'disabled' ? 'Disabled' : t('securityBadge.pending');
   } else if (passed === true) {
     cls = variants.safe;
-    text = label ?? 'Safe';
+    text = label ?? t('securityBadge.safe');
   } else if (passed === false) {
     cls = riskScore && riskScore >= 0.8 ? variants.blocked : variants.warning;
-    text = label ?? 'Flagged';
+    text = label ?? t('securityBadge.flagged');
   }
   return (
     <span className={`inline-flex items-center rounded border px-2 py-0.5 text-xs font-medium ${cls}`}>

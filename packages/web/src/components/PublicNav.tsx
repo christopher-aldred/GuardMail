@@ -2,17 +2,20 @@ import { Link, useLocation } from "react-router-dom";
 import { useRef, useState } from "react";
 import { useAuth } from "../auth/AuthContext";
 import { ShieldIcon } from "./Icons";
+import { LanguageSwitcher } from "./LanguageSwitcher";
+import { useT } from "../i18n";
 
 export function PublicNav() {
   const [mobileOpen, setMobileOpen] = useState(false);
+  const t = useT();
   const toggle = useRef<HTMLButtonElement>(null);
   const { user } = useAuth();
   const { pathname } = useLocation();
   const links = [
     ...(pathname === "/" ? [["#pricing", "Pricing"]] : []),
-    ["/docs", "Docs"],
-    ["/docs/send-receive-ai-agent", "Guides"],
-    ["/docs/prompt-injection-dangers", "Security"],
+    ["/docs", t("nav.docs")],
+    ["/docs/send-receive-ai-agent", t("nav.guides")],
+    ["/docs/prompt-injection-dangers", t("nav.security")],
   ];
 
   return (
@@ -32,14 +35,14 @@ export function PublicNav() {
       <div className="mx-auto max-w-7xl flex items-center justify-between px-6 lg:px-12 py-5">
         <Link to="/" className="flex items-center gap-2" onClick={() => setMobileOpen(false)}>
           <ShieldIcon size={30} className="text-blue-400" />
-          <span className="text-xl font-bold tracking-tight">AI Guard Mail</span>
+          <span className="text-xl font-bold tracking-tight">{t("brand.name")}</span>
         </Link>
         <button
           ref={toggle}
           type="button"
           className="md:hidden p-2 rounded-lg hover:bg-gray-800"
           onClick={() => setMobileOpen((v) => !v)}
-          aria-label="Toggle navigation menu"
+          aria-label={t("nav.toggleMenu")}
           aria-expanded={mobileOpen}
           aria-controls="public-links"
         >
@@ -50,16 +53,16 @@ export function PublicNav() {
         <div
           id="public-links"
           className={`${mobileOpen ? "flex" : "hidden"} absolute inset-x-0 top-full flex-col gap-5 p-6 bg-slate-950 md:static md:flex md:flex-row md:bg-transparent md:p-0 md:items-center md:gap-6 lg:gap-9 text-sm font-medium text-slate-300`}
-          onClick={() => setMobileOpen(false)}
         >
+          <LanguageSwitcher />
           {links.map(([url, title]) => url.startsWith("#") ? (
-            <a key={url} href={url} className="hover:text-white">{title}</a>
+            <a key={url} href={url} onClick={() => setMobileOpen(false)} className="hover:text-white">{title}</a>
           ) : (
-            <Link key={url} to={url} className="hover:text-white">{title}</Link>
+            <Link key={url} to={url} onClick={() => setMobileOpen(false)} className="hover:text-white">{title}</Link>
           ))}
-          {!user && <Link to="/login" className="hover:text-white md:border-l md:border-white/20 md:pl-6 lg:pl-9">Log in</Link>}
+          {!user && <Link to="/login" className="hover:text-white md:border-l md:border-white/20 md:pl-6 lg:pl-9">{t("nav.login")}</Link>}
           <Link to={user ? "/app/inbox" : "/register"} className="bg-blue-600 hover:bg-blue-700 px-5 py-2.5 rounded-lg text-white text-center">
-            {user ? "Open inbox" : "Get started"}
+            {user ? "Open inbox" : t("nav.getStarted")}
           </Link>
         </div>
       </div>

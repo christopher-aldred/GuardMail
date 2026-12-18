@@ -6,7 +6,7 @@
  * routes and email processor.
  */
 import 'dotenv/config';
-import { and, desc, eq, inArray, lt, gte, count, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, lt, lte, gte, ilike, count, sql } from 'drizzle-orm';
 import { v4 as uuid } from 'uuid';
 import { db, schema } from './client';
 import type {
@@ -31,6 +31,9 @@ export const userRepository = {
     emailVerifyTokenHash?: string | null;
     tier?: 'free' | 'hobby' | 'pro' | 'custom';
     role?: 'user' | 'admin';
+    referralCode?: string | null;
+    referredBy?: string | null;
+    signupIp?: string | null;
   }) {
     const [row] = await db
       .insert(schema.users)
@@ -44,6 +47,9 @@ export const userRepository = {
         emailVerifyTokenHash: input.emailVerifyTokenHash,
         tier: input.tier ?? 'free',
         role: input.role ?? 'user',
+        referralCode: input.referralCode ?? null,
+        referredBy: input.referredBy ?? null,
+        signupIp: input.signupIp ?? null,
       })
       .returning();
     return row;
@@ -113,17 +119,45 @@ export const userRepository = {
     return row ?? null;
   },
 
-  async setEmailVerified(userId: string) {
+  /** Look up a user by their referral code (case-insensitive match). */
+  async findByReferralCode(code: string) {
+    const [row] = await db
+      .select()
+      .from(schema.users)
+      .where(eq(schema.users.referralCode, code))
+      .limit(1);
+    return row ?? null;
+  },
+
+  /** Persist the referral code generated at registration. */
+  async setReferralCode(userId: string, referralCode: string) {
     const [row] = await db
       .update(schema.users)
-      .set({
-        emailVerifiedAt: new Date(),
-        emailVerifyTokenHash: null,
-        updatedAt: new Date(),
-      })
+      .set({ referralCode, updatedAt: new Date() })
       .where(eq(schema.users.id, userId))
       .returning();
-    return row;
+    return row ?? null;
+  },
+
+  async verifyEmailAndCreditReferral(userId: string, tokenHash: string, rewardDays: number) {
+    return db.transaction(async (tx) => {
+      const now = new Date();
+      const [user] = await tx.update(schema.users)
+        .set({ emailVerifiedAt: now, emailVerifyTokenHash: null, updatedAt: now })
+        .where(and(eq(schema.users.id, userId), eq(schema.users.emailVerifyTokenHash, tokenHash)))
+        .returning();
+      if (!user) return null;
+
+      const [referrer] = user.referredBy ? await tx.update(schema.users)
+        .set({
+          referralHobbyUntil: sql`greatest(${schema.users.referralHobbyUntil}, now())
+            + ${rewardDays * 86400} * interval '1 second'`,
+          updatedAt: now,
+        })
+        .where(and(eq(schema.users.id, user.referredBy), eq(schema.users.disabled, false)))
+        .returning() : [];
+      return { user, referrer };
+    });
   },
 
   async setEmailVerifyToken(userId: string, tokenHash: string) {
@@ -160,6 +194,83 @@ export const userRepository = {
       .where(eq(schema.users.id, userId))
       .returning();
     return row;
+  },
+
+  /** Current referral Hobby reward expiry (null if not set). */
+  async getReferralHobbyUntil(userId: string) {
+    const [row] = await db
+      .select({ until: schema.users.referralHobbyUntil })
+      .from(schema.users)
+      .where(eq(schema.users.id, userId))
+      .limit(1);
+    return row?.until ?? null;
+  },
+
+  /** Clear any referral Hobby reward (used if a reward is revoked). */
+  async clearReferralHobby(userId: string) {
+    const [row] = await db
+      .update(schema.users)
+      .set({ referralHobbyUntil: null, updatedAt: new Date() })
+      .where(eq(schema.users.id, userId))
+      .returning();
+    return row ?? null;
+  },
+
+  /** Number of accounts registered from `ip` (used by the per-IP anti-abuse cap). */
+  async countBySignupIp(ip: string) {
+    const [row] = await db
+      .select({ n: count() })
+      .from(schema.users)
+      .where(eq(schema.users.signupIp, ip));
+    return Number(row?.n ?? 0);
+  },
+
+  /** Total sign-ups attributed to `referrerId`'s referral link. */
+  async countReferralsBy(referrerId: string) {
+    const [row] = await db
+      .select({ n: count() })
+      .from(schema.users)
+      .where(eq(schema.users.referredBy, referrerId));
+    return Number(row?.n ?? 0);
+  },
+
+  /** Sign-ups via `referrerId`'s link that have also verified their email. */
+  async countVerifiedReferralsBy(referrerId: string) {
+    const [row] = await db
+      .select({ n: count() })
+      .from(schema.users)
+      .where(
+        and(
+          eq(schema.users.referredBy, referrerId),
+          sql`${schema.users.emailVerifiedAt} IS NOT NULL`,
+        ),
+      );
+    return Number(row?.n ?? 0);
+  },
+
+  /**
+   * All verified, non-disabled users on the stored Free tier — the
+   * audience for the monthly referral reminder. Returns only the fields
+   * needed to send the email. Used by the referral reminder sender.
+   */
+  async listVerifiedFreeUsers(): Promise<
+    { id: string; username: string; email: string; referralCode: string | null }[]
+  > {
+    return db
+      .select({
+        id: schema.users.id,
+        username: schema.users.username,
+        email: schema.users.email,
+        referralCode: schema.users.referralCode,
+      })
+      .from(schema.users)
+      .where(
+        and(
+          eq(schema.users.tier, 'free'),
+          eq(schema.users.disabled, false),
+          sql`${schema.users.emailVerifiedAt} IS NOT NULL`,
+        ),
+      );
   },
 
   /**
@@ -436,13 +547,71 @@ export const emailRepository = {
     return row ?? null;
   },
 
-  async listByUserStatus(userId: string, status: EmailStatus, limit = 50, offset = 0) {
+  async listByUserStatus(
+    userId: string,
+    status: EmailStatus,
+    limit = 50,
+    offset = 0,
+    filter?: { since?: Date; until?: Date },
+  ) {
+    const conditions = [
+      eq(schema.emails.userId, userId),
+      eq(schema.emails.status, status),
+    ];
+    if (filter?.since) conditions.push(gte(schema.emails.createdAt, filter.since));
+    if (filter?.until) conditions.push(lte(schema.emails.createdAt, filter.until));
     return db
       .select()
       .from(schema.emails)
-      .where(
-        and(eq(schema.emails.userId, userId), eq(schema.emails.status, status)),
-      )
+      .where(and(...conditions))
+      .orderBy(desc(schema.emails.createdAt))
+      .limit(limit)
+      .offset(offset);
+  },
+
+  /**
+   * Case-insensitive substring search across a user's mailbox, scoped
+   * to one or more statuses (or any status when `statuses` is omitted)
+   * and optionally narrowed by a received-at date range. Each text /
+   * date filter is optional and combined with AND. Text matching is
+   * PostgreSQL `ILIKE` with `%` wildcards added around the caller's
+   * value, so `%` and `_` in the input are interpreted as SQL LIKE
+   * wildcards, not literals (e.g. `50%` also matches `500`). There is
+   * no regex support.
+   *
+   * Used by the `GET /api/emails/search` endpoint and, in turn, the
+   * MCP `search_emails` tool. The same MCP safety rules (drop
+   * unscanned, redact quarantined) are applied by the route layer
+   * after this returns.
+   */
+  async searchByUser(
+    userId: string,
+    opts: {
+      statuses?: EmailStatus[];
+      since?: Date;
+      until?: Date;
+      subjectLike?: string;
+      bodyLike?: string;
+    },
+    limit = 50,
+    offset = 0,
+  ) {
+    const conditions = [eq(schema.emails.userId, userId)];
+    if (opts.statuses && opts.statuses.length > 0) {
+      conditions.push(inArray(schema.emails.status, opts.statuses));
+    }
+    if (opts.since) conditions.push(gte(schema.emails.createdAt, opts.since));
+    if (opts.until) conditions.push(lte(schema.emails.createdAt, opts.until));
+    if (opts.subjectLike) {
+      conditions.push(ilike(schema.emails.subject, `%${opts.subjectLike}%`));
+    }
+    if (opts.bodyLike) {
+      conditions.push(ilike(schema.emails.body, `%${opts.bodyLike}%`));
+    }
+    return db
+      .select()
+      .from(schema.emails)
+      .where(and(...conditions))
       .orderBy(desc(schema.emails.createdAt))
       .limit(limit)
       .offset(offset);

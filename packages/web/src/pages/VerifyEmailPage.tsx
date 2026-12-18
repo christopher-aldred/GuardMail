@@ -1,21 +1,31 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
+import { useT } from '../i18n';
 import { ShieldIcon, CheckIcon } from '../components/Icons';
 import { PublicNav } from '../components/PublicNav';
+import { useSeo } from '../hooks/useSeo';
 
 type State = 'verifying' | 'success' | 'error';
 
 export function VerifyEmailPage() {
+  const t = useT();
   const [params] = useSearchParams();
   const token = params.get('token') ?? '';
   const [state, setState] = useState<State>('verifying');
   const [message, setMessage] = useState('');
 
+  useSeo({
+    title: "Verify Your Email Address | Guard Mail",
+    description: "Confirm your Guard Mail email address to activate your secure AI agent mailbox.",
+    path: "/verify-email",
+    noindex: true,
+  });
+
   useEffect(() => {
     if (!token) {
       setState('error');
-      setMessage('No verification token was provided in the link.');
+      setMessage(t('auth.verifyNoToken'));
       return;
     }
     api
@@ -26,7 +36,7 @@ export function VerifyEmailPage() {
       })
       .catch((e: unknown) => {
         setState('error');
-        setMessage(e instanceof Error ? e.message : 'Verification failed.');
+        setMessage(e instanceof Error ? e.message : t('auth.verifyFailed'));
       });
   }, [token]);
 
@@ -41,9 +51,9 @@ export function VerifyEmailPage() {
             <ShieldIcon size={36} className="text-blue-400" />
           </div>
           <h1 className="text-xl font-bold mb-3">
-            {state === 'verifying' && 'Verifying your email…'}
-            {state === 'success' && 'Email verified!'}
-            {state === 'error' && 'Verification failed'}
+            {state === 'verifying' && t('auth.verifyTitle')}
+            {state === 'success' && t('auth.verifySuccessTitle')}
+            {state === 'error' && t('auth.verifyFailedTitle')}
           </h1>
           <p className="text-sm text-gray-400 mb-6">{message}</p>
           {state === 'success' && (
@@ -51,7 +61,7 @@ export function VerifyEmailPage() {
               to="/login"
               className="inline-flex items-center gap-2 bg-blue-600 hover:bg-blue-700 px-5 py-2.5 rounded-lg text-white text-sm font-medium transition"
             >
-              <CheckIcon size={16} /> Continue to log in
+              <CheckIcon size={16} /> {t('auth.continueLogin')}
             </Link>
           )}
           {state !== 'success' && (
@@ -59,7 +69,7 @@ export function VerifyEmailPage() {
               to="/"
               className="inline-flex items-center gap-2 border border-gray-700 hover:border-gray-600 px-5 py-2.5 rounded-lg text-gray-300 text-sm font-medium transition"
             >
-              Back to home
+              {t('auth.backToHome')}
             </Link>
           )}
         </div>

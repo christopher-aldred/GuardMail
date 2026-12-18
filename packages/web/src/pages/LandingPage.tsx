@@ -12,6 +12,8 @@ import {
   TerminalIcon,
   CheckIcon,
 } from "../components/Icons";
+import { useSeo } from "../hooks/useSeo";
+import { useT } from "../i18n";
 import { PublicNav } from "../components/PublicNav";
 import { Footer } from "../components/Footer";
 import { TIER_CARDS } from "../components/SubscriptionSettings";
@@ -54,8 +56,15 @@ const features = [
 ];
 
 export function LandingPage() {
+  const t = useT();
   const { user } = useAuth();
   const navigate = useNavigate();
+  useSeo({
+    title: "AI Guard Mail — Secure Email for AI Agents with LLM Guard",
+    description:
+      "Secure AI agent email with LLM Guard prompt-injection detection, spam filtering, ClamAV scanning, and MCP server integration. Get your own free @aiguard.email address.",
+    path: "/",
+  });
   const [busyTier, setBusyTier] = useState<string | null>(null);
 
   const [checkoutError, setCheckoutError] = useState(false);
@@ -128,20 +137,20 @@ export function LandingPage() {
         {/* Pricing */}
         <section id="pricing" className="max-w-7xl mx-auto px-6 lg:px-12 py-16">
           <h2 className="text-2xl md:text-3xl font-bold mb-3 text-center text-gray-100">
-            Simple pricing
+            {t("landing.pricingTitle")}
           </h2>
           <p className="text-gray-400 text-center mb-10 max-w-xl mx-auto">
-            Start free. Upgrade when your agent needs more email.
+            {t("landing.pricingSubtitle")}
           </p>
           {checkoutError && (
             <p role="alert" className="text-red-300 mb-6 text-center">Checkout could not start. Please try again.</p>
           )}
           <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {TIER_CARDS.filter((t) => !t.hidden).map((t) => {
-              const isFree = t.id === "free";
+            {TIER_CARDS.filter((t) => !t.hidden).map((tier) => {
+              const isFree = tier.id === "free";
               return (
                 <div
-                  key={t.id}
+                  key={tier.id}
                   className={`relative flex flex-col rounded-xl border p-5 ${
                     isFree
                       ? "border-blue-600/60 bg-blue-950/20"
@@ -150,21 +159,21 @@ export function LandingPage() {
                 >
                   {isFree && (
                     <span className="absolute -top-2.5 left-4 text-[10px] font-semibold uppercase tracking-wide bg-blue-600 text-white rounded px-2 py-0.5">
-                      Available
+                      {t("landing.available")}
                     </span>
                   )}
-                  {!t.available && t.id !== "custom" && (
+                  {!tier.available && tier.id !== "custom" && (
                     <span className="absolute -top-2.5 left-4 text-[10px] font-semibold uppercase tracking-wide bg-amber-600/80 text-white rounded px-2 py-0.5">
-                      Coming soon
+                      {t("landing.comingSoon")}
                     </span>
                   )}
-                  <h3 className="text-lg font-bold text-gray-100">{t.name}</h3>
+                  <h3 className="text-lg font-bold text-gray-100">{t(`tiers.${tier.id}`)}</h3>
                   <p className="text-2xl font-bold text-gray-100 mt-1">
-                    {t.priceLabel}
+                    {tier.priceLabel}
                   </p>
-                  <p className="text-xs text-gray-400 mt-2 mb-4">{t.blurb}</p>
+                  <p className="text-xs text-gray-400 mt-2 mb-4">{t(`tiers.${tier.id}Blurb`)}</p>
                   <ul className="space-y-1.5 flex-1">
-                    {t.features.map((f) => (
+                    {tier.features.map((f) => (
                       <li
                         key={f}
                         className="flex items-start gap-1.5 text-sm text-gray-300"
@@ -182,22 +191,22 @@ export function LandingPage() {
                       to={user ? "/app/inbox" : "/register"}
                       className="mt-5 block text-center bg-blue-600 hover:bg-blue-700 px-4 py-2.5 rounded-lg text-white font-medium transition"
                     >
-                      {user ? "Open inbox" : "Get started"}
+                      {user ? "Open inbox" : t("nav.getStarted")}
                     </Link>
-                  ) : t.available && t.id !== "custom" ? (
+                  ) : tier.available && tier.id !== "custom" ? (
                     <button
-                      onClick={() => subscribe(t.id)}
+                      onClick={() => subscribe(tier.id)}
                       disabled={busyTier !== null}
                       className="mt-5 block text-center bg-blue-600 hover:bg-blue-700 disabled:opacity-60 px-4 py-2.5 rounded-lg text-white font-medium transition w-full"
                     >
-                      {busyTier === t.id ? "Redirecting…" : "Subscribe"}
+                      {busyTier === tier.id ? t("landing.redirecting") : t("landing.subscribe")}
                     </button>
                   ) : (
                     <a
                       href="mailto:help@aiguard.email"
                       className="mt-5 block text-center border border-gray-700 hover:border-gray-600 px-4 py-2.5 rounded-lg text-gray-300 font-medium transition"
                     >
-                      Contact support
+                      {t("landing.contactSupport")}
                     </a>
                   )}
                 </div>
@@ -219,17 +228,16 @@ export function LandingPage() {
         {/* MCP Setup */}
         <section id="mcp" className="max-w-3xl mx-auto px-6 py-16">
           <h2 className="text-2xl font-bold mb-2 text-center text-gray-100 flex items-center justify-center gap-2">
-            <BotIcon size={24} className="text-blue-400" /> Connect your AI
-            Agent
+            <BotIcon size={24} className="text-blue-400" /> {t("landing.mcpTitle")}
           </h2>
           <p className="text-gray-400 text-center mb-8">
-            Add AI Guard Mail to an MCP client that supports custom HTTP headers.
+            {t("landing.oauthSetup")}
           </p>
 
           <div className="bg-gray-800/40 border border-gray-700/50 rounded-xl p-6 space-y-6">
             <div>
               <h3 className="text-sm font-semibold text-gray-300 mb-2">
-                MCP server URL
+                {t("landing.mcpServerUrl")}
               </h3>
               <div className="flex items-center gap-2">
                 <code className="flex-1 bg-gray-900 border border-gray-700/50 rounded-lg px-3 py-2 text-sm text-green-400 overflow-x-auto">
@@ -239,7 +247,7 @@ export function LandingPage() {
                   onClick={copyUrl}
                   className="bg-gray-700 hover:bg-gray-600 px-3 py-2 rounded-lg text-sm text-gray-300 transition"
                 >
-                  Copy
+                  {t("common.copy")}
                 </button>
               </div>
               <p role="status" className="text-sm text-slate-300">{copyStatus}</p>
@@ -247,15 +255,10 @@ export function LandingPage() {
 
             <div>
               <h3 className="text-sm font-semibold text-gray-300 mb-2">
-                API Key (required for authentication)
+                {t("landing.oauthHeading")}
               </h3>
               <p className="text-sm text-gray-400">
-                Generate an API key from{" "}
-                <Link to={user ? "/app/api" : "/register"} className="text-blue-400 hover:underline">
-                  {user ? "the API section" : "your account’s API section"}
-                </Link>{" "}
-                and pass it as the{" "}
-                <code className="text-green-400">x-api-key</code> header.
+                {t("landing.oauthHelp")}
               </p>
             </div>
 
@@ -267,10 +270,7 @@ export function LandingPage() {
                 {`{
   "mcpServers": {
     "ai-guard-mail": {
-      "url": "${MCP_URL}",
-      "headers": {
-        "x-api-key": "<your-api-key>"
-      }
+      "url": "${MCP_URL}"
     }
   }
 }`}
@@ -310,10 +310,10 @@ export function LandingPage() {
 
             <div className="pt-4 border-t border-gray-700/50">
               <Link
-                to={user ? "/app/api" : "/register"}
+                to="/docs"
                 className="block text-center bg-blue-600 hover:bg-blue-700 px-6 py-3 rounded-lg text-white font-medium transition"
               >
-                Get your API key →
+                {t("landing.oauthDocs")}
               </Link>
               <p className="text-center text-sm text-gray-400 mt-3">
                 Need help? Email{" "}

@@ -184,6 +184,52 @@ export async function ensureSchema(): Promise<void> {
   await client`
     ALTER TABLE "scan_results" ADD COLUMN IF NOT EXISTS "state" text
   `;
+  // --- Referral program ---
+  // referral_code: stable, shareable, unique-per-user code. nullable
+  //   for backfill (existing accounts get one lazily on first read).
+  // referred_by: self-referencing FK to users.id (nullable). A deleted
+  //   referrer clears the link rather than cascading onto the referred
+  //   account, hence ON DELETE SET NULL on the constraint below.
+  // signup_ip: registration IP, used only to enforce the per-IP
+  //   anti-abuse cap on the referral scheme (max 3 accounts / IP).
+  // referral_hobby_until: when the referral-awarded Hobby reward lapses.
+  await client`
+    ALTER TABLE "users"
+    ADD COLUMN IF NOT EXISTS "referral_code" varchar(32)
+  `;
+  await client`
+    ALTER TABLE "users"
+    ADD COLUMN IF NOT EXISTS "referred_by" uuid
+  `;
+  await client`
+    DO $$ BEGIN
+      ALTER TABLE "users"
+        ADD CONSTRAINT "users_referred_by_users_id_fk"
+        FOREIGN KEY ("referred_by") REFERENCES "public"."users"("id")
+        ON DELETE set null ON UPDATE no action;
+    EXCEPTION WHEN duplicate_object THEN NULL;
+    END $$;
+  `;
+  await client`
+    ALTER TABLE "users"
+    ADD COLUMN IF NOT EXISTS "signup_ip" varchar(64)
+  `;
+  await client`
+    ALTER TABLE "users"
+    ADD COLUMN IF NOT EXISTS "referral_hobby_until" timestamp with time zone
+  `;
+  await client`
+    CREATE UNIQUE INDEX IF NOT EXISTS "users_referral_code_idx"
+      ON "users" ("referral_code")
+  `;
+  await client`
+    CREATE INDEX IF NOT EXISTS "users_referred_by_idx"
+      ON "users" ("referred_by")
+  `;
+  await client`
+    CREATE INDEX IF NOT EXISTS "users_signup_ip_idx"
+      ON "users" ("signup_ip")
+  `;
   // --- Attachments: support storing attachment bytes + long Resend URLs ---
   // Widen storage_path to text so signed Resend download_urls fit, and
   // add a nullable content column holding Base64-encoded bytes (used by
@@ -209,5 +255,5 @@ export async function ensureSchema(): Promise<void> {
       console.log(`[db] Promoted ${adminEmail} to admin role`);
     }
   }
-  console.log('[db] Schema ensured (password_reset_tokens, password_changed_at, scanning status, email verification, tier, user_role, last_login_at, disabled, custom_domain, llm_guard_outbound_enabled, attachments.content/storage_path)');
+  console.log('[db] Schema ensured (password_reset_tokens, password_changed_at, scanning status, email verification, tier, user_role, last_login_at, disabled, custom_domain, llm_guard_outbound_enabled, attachments.content/storage_path, referral_code, referred_by, signup_ip, referral_hobby_until)');
 }

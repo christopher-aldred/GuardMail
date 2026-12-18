@@ -4,6 +4,7 @@
 import { createMiddleware } from 'hono/factory';
 import jwt, { type SignOptions } from 'jsonwebtoken';
 import type { AuthContext, UserPublic } from '@guardmail/shared';
+import { effectiveTierOf } from '@guardmail/shared';
 import { HTTPException } from 'hono/http-exception';
 import { userRepository } from '../db';
 
@@ -67,7 +68,14 @@ function stripUser(row: {
   delete rest.passwordHash;
   delete rest.apiKey;
   delete rest.emailVerifyTokenHash;
-  return rest as unknown as UserPublic;
+  const pub = rest as unknown as UserPublic;
+  // Honour the referral Hobby reward: while `referralHobbyUntil` is in
+  // the future and the stored `tier` is `free`, the account effectively
+  // experiences Hobby. Computing this once at the auth boundary means
+  // every handler reading `auth.user.tier` (send limits, feature gates)
+  // sees the rewarded tier without each one re-deriving it.
+  pub.tier = effectiveTierOf(row as { tier?: UserPublic['tier']; referralHobbyUntil?: Date | null });
+  return pub;
 }
 
 /**

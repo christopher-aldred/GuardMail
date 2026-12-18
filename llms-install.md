@@ -19,6 +19,7 @@ everything runs on `https://aiguard.email`.
 | List inbox emails with scan results | `list_inbox` |
 | List spam-folder emails | `list_spam` |
 | List quarantined emails (prompt-injection / virus) | `list_quarantine` |
+| Search emails by subject/body and/or date range | `search_emails` |
 | Get full email details + scan report | `get_email` |
 | Update spam filter configuration | `update_spam_settings` |
 | Update security settings (outbound LLM Guard toggle) | `update_security_settings` |
@@ -29,96 +30,29 @@ Resources exposed: `guardmail://inbox`, `guardmail://spam`,
 
 ---
 
-## 2. Prerequisites
+## 2. Connect to hosted MCP
 
-- An account on **[aiguard.email](https://aiguard.email)**.
-  - If you don't have one, you can self-register via the `register_user` tool
-    (see §5) or through the web UI.
-- Your **API key** — generate one at
-  **[aiguard.email/app/api](https://aiguard.email/app/api)** (the **API** section of the dashboard).
-  The key is a UUID string (e.g. `9f3e6223-…-fa10ccab4783`).
+1. Create a GuardMail account at [aiguard.email](https://aiguard.email).
+2. In an OAuth-capable MCP client, add `https://mcp.aiguard.email/mcp` as a remote Streamable HTTP server.
+3. Sign in on the GuardMail consent page and approve the requested mailbox permissions.
 
-The API key is the only credential you need. It is sent via the `x-api-key`
-header and doubles as the OAuth access token for the MCP server.
+For clients with JSON configuration, the remote server entry is:
 
----
-
-## 3. Connection details
-
-| Setting | Value |
-|---|---|
-| **Transport** | Streamable HTTP (MCP spec) |
-| **Endpoint URL** | `https://mcp.aiguard.email/mcp` |
-| **Auth header** | `x-api-key: <your-api-key>` |
-| **Method** | `POST` |
-| **Content-Type** | `application/json` |
-| **Required request headers** | `Accept: application/json, text/event-stream` |
-
-The server is **stateless** — each `POST /mcp` carries a complete JSON-RPC 2.0
-request. SSE streaming is not required; simple request/response works.
-
----
-
-## 4. Client configuration snippets
-
-### Claude Desktop / `claude_desktop_config.json`
-
-```jsonc
+```json
 {
   "mcpServers": {
     "ai-guard-mail": {
-      "url": "https://mcp.aiguard.email/mcp",
-      "headers": { "x-api-key": "YOUR_API_KEY" }
+      "url": "https://mcp.aiguard.email/mcp"
     }
   }
 }
 ```
 
-### pi `.mcp.json`
-
-```jsonc
-{
-  "mcpServers": {
-    "ai-guard-mail": {
-      "url": "https://mcp.aiguard.email/mcp",
-      "headers": { "x-api-key": "YOUR_API_KEY" }
-    }
-  }
-}
-```
-
-### Cline (VS Code) / `.mcp.json`
-
-```jsonc
-{
-  "mcpServers": {
-    "ai-guard-mail": {
-      "type": "http",
-      "url": "https://mcp.aiguard.email/mcp",
-      "headers": { "x-api-key": "YOUR_API_KEY" }
-    }
-  }
-}
-
-### Cursor / other MCP clients
-
-Use the **Streamable HTTP** transport type with:
-
-- URL: `https://mcp.aiguard.email/mcp`
-- Header: `x-api-key: YOUR_API_KEY`
-
-### OAuth flow (clients that prefer interactive auth)
-
-The server also implements MCP OAuth 2.1:
-
-1. Point your client at `https://mcp.aiguard.email` as the issuer.
-2. The authorization page renders a form; paste your API key and click
-   **Authorize**.
-3. The key is exchanged for an access token (the key itself) and used as a
-   `Bearer` token on subsequent requests.
-
-Static `x-api-key` and full OAuth produce the same result — pick whichever
-your client supports.
+The client discovers the OAuth issuer through protected resource metadata and
+uses the authorization code flow with PKCE. For raw HTTP requests, use the
+OAuth access token as `Authorization: Bearer <access-token>` and send
+`Accept: application/json, text/event-stream`. See [hosted MCP authentication](docs/mcp-oauth.md)
+for deployment settings and the read-only profile.
 
 ### Smithery (no API key header required)
 
@@ -151,16 +85,16 @@ JSON-RPC 2.0 `POST` to `https://mcp.aiguard.email/mcp`.
 ```bash
 curl -sS https://mcp.aiguard.email/mcp \
   -H 'content-type: application/json' \
-  -H 'x-api-key: YOUR_API_KEY' \
+  -H "Authorization: Bearer $GUARDMAIL_ACCESS_TOKEN" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
 
-### 5.2 Register a new user (no auth needed for this tool)
+### 5.2 Register a new user (full-access profile)
 
 ```bash
 curl -sS https://mcp.aiguard.email/mcp \
   -H 'content-type: application/json' \
-  -H 'x-api-key: YOUR_API_KEY' \
+  -H "Authorization: Bearer $GUARDMAIL_ACCESS_TOKEN" \
   -d '{
     "jsonrpc":"2.0","id":2,"method":"tools/call",
     "params":{"name":"register_user",
@@ -173,7 +107,7 @@ curl -sS https://mcp.aiguard.email/mcp \
 ```bash
 curl -sS https://mcp.aiguard.email/mcp \
   -H 'content-type: application/json' \
-  -H 'x-api-key: YOUR_API_KEY' \
+  -H "Authorization: Bearer $GUARDMAIL_ACCESS_TOKEN" \
   -d '{"jsonrpc":"2.0","id":3,"method":"tools/call",
       "params":{"name":"list_inbox","arguments":{"limit":20}}}'
 ```
@@ -183,7 +117,7 @@ curl -sS https://mcp.aiguard.email/mcp \
 ```bash
 curl -sS https://mcp.aiguard.email/mcp \
   -H 'content-type: application/json' \
-  -H 'x-api-key: YOUR_API_KEY' \
+  -H "Authorization: Bearer $GUARDMAIL_ACCESS_TOKEN" \
   -d '{
     "jsonrpc":"2.0","id":4,"method":"tools/call",
     "params":{"name":"send_email",
@@ -196,7 +130,7 @@ curl -sS https://mcp.aiguard.email/mcp \
 ```bash
 curl -sS https://mcp.aiguard.email/mcp \
   -H 'content-type: application/json' \
-  -H 'x-api-key: YOUR_API_KEY' \
+  -H "Authorization: Bearer $GUARDMAIL_ACCESS_TOKEN" \
   -d '{"jsonrpc":"2.0","id":5,"method":"resources/read",
       "params":{"uri":"guardmail://inbox"}}'
 ```
@@ -250,10 +184,54 @@ List emails in the respective folder with security scan status.
 | `limit` | integer | ❌ | 1–200 (default 50) |
 | `offset` | integer | ❌ | ≥ 0 |
 
+> **Note:** the underlying REST endpoints also accept `since` / `until`
+> ISO 8601 date-range query params; the MCP list tools expose pagination
+> only. To filter by date range from an agent, use `search_emails` (which
+> also takes `since` / `until`).
+
 > **Security note:** emails that have not finished scanning are **omitted**
 > from list responses — their content (which may contain unanalyzed
 > prompt-injection payloads) is never sent to an LLM agent. Quarantined
 > emails are returned with subject/body **redacted** to metadata only.
+
+### `search_emails`
+
+Case-insensitive subject/body substring search across the caller's mailbox,
+optionally scoped to a single status folder and/or narrowed by a
+received-at ISO 8601 date range. **At least one** of `subject` / `body` /
+`since` / `until` is required (use the `list_*` tools for plain pagination).
+All filters combine with AND; results are newest-first and paginated with
+the same security scan metadata and redaction rules as `list_inbox`.
+
+Text matching uses **SQL LIKE wildcards**, not regex: `%` matches any
+sequence of characters and `_` matches any single character. These are
+interpreted as wildcards, not literals — e.g. `50%` also matches `500`,
+and `order_7` also matches `orderx7`. There is no regex support.
+
+| Argument | Type | Required | Constraints |
+|---|---|---|---|
+| `status` | string (enum) | ❌ | `inbox` \| `spam` \| `quarantine` \| `sent` \| `draft` \| `pending` \| `scanning`. Omit to search all folders. |
+| `subject` | string | ❌* | 1–500 chars; case-insensitive substring match on the subject (SQL LIKE wildcards `%`/`_`) |
+| `body` | string | ❌* | 1–2000 chars; case-insensitive substring match on the plaintext body (SQL LIKE wildcards `%`/`_`) |
+| `since` | string (date-time) | ❌* | ISO 8601 — only emails received at or after this time |
+| `until` | string (date-time) | ❌* | ISO 8601 — only emails received at or before this time |
+| `limit` | integer | ❌ | 1–200 (default 50) |
+| `offset` | integer | ❌ | ≥ 0 |
+
+\*At least one of `subject` / `body` / `since` / `until` must be present.
+
+```bash
+curl -s -X POST https://mcp.aiguard.email/mcp \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $GUARDMAIL_ACCESS_TOKEN" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call",
+       "params":{"name":"search_emails","arguments":{"subject":"invoice","since":"2026-01-01T00:00:00.000Z"}}}'
+```
+
+> **Security note:** same defense-in-depth as the list tools — unscanned
+> emails are omitted, and quarantined (or scanner-failed) content is
+> redacted so a subject/body match can never surface an unanalyzed
+> prompt-injection payload to the agent.
 
 ### `get_email`
 
@@ -329,7 +307,7 @@ before delivery. Inbound scanning is always on regardless of this setting.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `401 Unauthorized` | Missing/wrong `x-api-key` | Confirm the key matches the **API** section on aiguard.email |
+| `401 Unauthorized` | Missing or expired OAuth access token | Reconnect the OAuth client or refresh its access token |
 | `405 GET not supported` | Used `GET /mcp` | Use `POST /mcp` for all JSON-RPC calls |
 | `Email is still being scanned` | Called `get_email` before scans finished | Retry after a few seconds |
 | Empty inbox list | All emails unscanned or no mail yet | Wait for inbound mail to finish processing, or send a test email |
@@ -351,15 +329,9 @@ before delivery. Inbound scanning is always on regardless of this setting.
 
 ## 11. Summary for agents
 
-1. Get an API key at **aiguard.email/app/api**.
-2. Add the server with URL `https://mcp.aiguard.email/mcp` and header
-   `x-api-key: <key>`.
-3. Call `tools/list` to discover tools, then `tools/call` or
-   `resources/read` to interact.
-4. All email content returned to you has already passed LLM Guard + ClamAV
-   scanning; quarantined content is redacted.
-
-That's it — no build, no Docker, no database. Just an API key.
+Use the hosted Streamable HTTP endpoint with OAuth. Use the tool descriptions
+for the access profile granted by the user. Quarantined content stays
+redacted and mail that is still being scanned is withheld.
 
 ## 12. Example curl
 
@@ -368,6 +340,6 @@ That's it — no build, no Docker, no database. Just an API key.
 curl -s -X POST https://mcp.aiguard.email/mcp \
   -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
-  -H 'x-api-key: YOUR_API_KEY' \
+  -H "Authorization: Bearer $GUARDMAIL_ACCESS_TOKEN" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_inbox","arguments":{}}}'
 ```

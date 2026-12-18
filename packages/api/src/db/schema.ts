@@ -72,6 +72,22 @@ export const users = pgTable(
     role: userRoleEnum('role').notNull().default('user'),
     disabled: boolean('disabled').notNull().default(false),
     lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
+    // --- Referral program ---
+    // Stable, shareable referral code (e.g. AB12CD34). Unique. Generated
+    // at registration so it is ready as soon as the user verifies.
+    referralCode: varchar('referral_code', { length: 32 }),
+    // The referrer's user id when this account signed up via a referral
+    // link. Null for organic sign-ups. Self-referencing is blocked at the
+    // application layer; the FK (ON DELETE SET NULL) is created in raw SQL
+    // in ensureSchema to avoid a self-referential type-initializer cycle
+    // in the Drizzle schema definition.
+    referredBy: uuid('referred_by'),
+    // IP address the account registered from, used only to enforce the
+    // per-IP anti-abuse cap on the referral scheme (max 3 accounts / IP).
+    signupIp: varchar('signup_ip', { length: 64 }),
+    // When the account enjoys Hobby tier as a referral reward. While in
+    // the future AND `tier` is `free`, the effective tier is `hobby`.
+    referralHobbyUntil: timestamp('referral_hobby_until', { withTimezone: true }),
     // --- Custom domain association (hobby + pro + custom tiers) ---
     customDomain: varchar('custom_domain', { length: 255 }),
     customDomainStatus: varchar('custom_domain_status', { length: 16 }),
@@ -103,6 +119,9 @@ export const users = pgTable(
     usernameIdx: uniqueIndex('users_username_idx').on(t.username),
     customEmailIdx: uniqueIndex('users_custom_email_idx').on(t.customEmail),
     emailIdx: index('users_email_idx').on(t.email),
+    referralCodeIdx: uniqueIndex('users_referral_code_idx').on(t.referralCode),
+    referredByIdx: index('users_referred_by_idx').on(t.referredBy),
+    signupIpIdx: index('users_signup_ip_idx').on(t.signupIp),
   }),
 );
 

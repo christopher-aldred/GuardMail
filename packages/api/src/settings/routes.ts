@@ -5,8 +5,8 @@ import { withBillingAccount } from '../services/account-billing';
 import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { v4 as uuid } from 'uuid';
-import type { ApiResponse, CustomDomainInfo, SpamFilterConfig, SubscriptionInfo, Tier, SecuritySettings } from '@guardmail/shared';
-import { TIERS, tierAllowsCustomDomain, isTier } from '@guardmail/shared';
+import type { ApiResponse, CustomDomainInfo, SpamFilterConfig, SubscriptionInfo, SecuritySettings } from '@guardmail/shared';
+import { TIERS, tierAllowsCustomDomain, isTier, effectiveTierOf } from '@guardmail/shared';
 import type { AuthEnv } from '../middleware/auth';
 import { spamFilterConfigRepository, userRepository, emailRepository } from '../db';
 import { spamSettingsSchema, customDomainSchema, securitySettingsSchema } from '../auth/schemas';
@@ -135,7 +135,9 @@ settingsRoutes.get('/subscription', async (c) => {
   const auth = c.get('auth');
   const user = await userRepository.findById(auth.user.id);
   if (!user) throw new HTTPException(404, { message: 'User not found' });
-  const tier = TIERS[(user.tier ?? 'free') as keyof typeof TIERS] ?? TIERS.free;
+  // Use the effective tier so the referral Hobby reward is reflected.
+  const effectiveTier = effectiveTierOf(user);
+  const tier = TIERS[effectiveTier] ?? TIERS.free;
   const startOfMonth = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1));
   const startOfDay = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate()));
   const emailVerified = !!user.emailVerifiedAt;
@@ -143,7 +145,7 @@ settingsRoutes.get('/subscription', async (c) => {
   // (default 100) — surface that so the settings page can show the
   // real, reduced limit instead of the full Free allowance.
   const UNVERIFIED_LIFETIME_LIMIT = Number(process.env.UNVERIFIED_SEND_LIMIT ?? 100);
-  const isUnverifiedFree = !emailVerified && (user.tier ?? 'free') === 'free';
+  const isUnverifiedFree = !emailVerified && effectiveTier === 'free';
   const [sentThisMonth, sentToday, sentLifetimeOutbound] = await Promise.all([
     emailRepository.countByUser(user.id, startOfMonth),
     emailRepository.countByUser(user.id, startOfDay),
@@ -301,7 +303,7 @@ settingsRoutes.post('/domain', async (c) => {
   if (!user) throw new HTTPException(404, { message: 'User not found' });
 
   // Tier gate — only hobby / pro / custom can associate a custom domain.
-  if (!tierAllowsCustomDomain((user.tier ?? 'free') as Tier)) {
+  if (!tierAllowsCustomDomain(effectiveTierOf(user))) {
     throw new HTTPException(403, {
       message:
         'Custom domains are available on the Hobby, Pro, and Custom plans. Upgrade to associate a domain.',
@@ -376,7 +378,7 @@ settingsRoutes.post('/domain/verify', async (c) => {
   if (!user.customDomain || !user.customDomainResendId) {
     throw new HTTPException(404, { message: 'No custom domain to verify' });
   }
-  if (!tierAllowsCustomDomain((user.tier ?? 'free') as Tier)) {
+  if (!tierAllowsCustomDomain(effectiveTierOf(user))) {
     throw new HTTPException(403, {
       message: 'Your current plan does not support custom domains.',
     });

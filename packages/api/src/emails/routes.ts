@@ -10,7 +10,7 @@ import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { v4 as uuid } from 'uuid';
 import type { ApiResponse, EmailStatus, Tier } from '@guardmail/shared';
-import { TIERS, isEmailScanned, shouldRedactForMcp, redactQuarantinedForMcp } from '@guardmail/shared';
+import { TIERS, isEmailScanned, isEmailStatus, shouldRedactForMcp, redactQuarantinedForMcp } from '@guardmail/shared';
 import type { AuthEnv } from '../middleware/auth';
 import {
   emailRepository,
@@ -60,19 +60,39 @@ function tierOf(user: { tier?: Tier | null }) {
 // ---------------------------------------------------------------------------
 
 /**
- * Build a list response and, for MCP (API-key) callers, enforce the
- * "never expose unscanned content" invariant:
+ * Parse an optional ISO 8601 date query parameter. Returns `undefined`
+ * when absent (so callers can omit it). Throws 400 when the value is
+ * present but not a parseable date — surfaces a clear error to the API
+ * / MCP consumer rather than silently treating it as "no filter".
+ */
+function parseDateQuery(value: string | undefined, field: string): Date | undefined {
+  if (value === undefined || value === '') return undefined;
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) {
+    throw new HTTPException(400, {
+      message: `Invalid date for \`${field}\` (expected ISO 8601): ${value}`,
+    });
+  }
+  return d;
+}
+
+/**
+ * Enrich raw email rows with their persisted scan results and, for MCP
+ * (API-key) callers, enforce the "never expose unscanned content"
+ * invariant:
  *   - drop emails whose status is a holding/pending status, or that
  *     have no persisted scan results, and
- *   - redact the body of anything that still slips through.
+ *   - redact the subject/body of quarantined (or scanner-failed) mail
+ *     so prompt-injection payloads cannot reach an agent's context.
+ *
+ * Shared by every list endpoint and the search endpoint so the safety
+ * rules apply identically whether the rows came from a status-bucket
+ * listing or a subject/body/date search.
  */
-async function buildListResponse(
+async function finalizeList(
   auth: AuthEnv['Variables']['auth'],
-  status: EmailStatus,
-  limit: number,
-  offset: number,
+  rows: Awaited<ReturnType<typeof emailRepository.listByUserStatus>>,
 ) {
-  const rows = await emailRepository.listByUserStatus(auth.user.id, status, limit, offset);
   const scans = await scanResultRepository.listByEmails(rows.map((r) => r.id));
   const scansByEmail = new Map<string, typeof scans>();
 
@@ -112,12 +132,17 @@ async function buildListResponse(
   return data;
 }
 
-// GET /api/emails/inbox
+// GET /api/emails/inbox  (optional `since` / `until` ISO 8601 date range)
 emailRoutes.get('/inbox', async (c) => {
   const auth = c.get('auth');
   const limit = Number(c.req.query('limit') ?? 50);
   const offset = Number(c.req.query('offset') ?? 0);
-  const data = await buildListResponse(auth, 'inbox', limit, offset);
+  const filter = {
+    since: parseDateQuery(c.req.query('since'), 'since'),
+    until: parseDateQuery(c.req.query('until'), 'until'),
+  };
+  const rows = await emailRepository.listByUserStatus(auth.user.id, 'inbox', limit, offset, filter);
+  const data = await finalizeList(auth, rows);
   const body: ApiResponse<typeof data> = { success: true, data };
   return c.json(body);
 });
@@ -132,17 +157,27 @@ emailRoutes.get('/scanning', async (c) => {
   }
   const limit = Number(c.req.query('limit') ?? 50);
   const offset = Number(c.req.query('offset') ?? 0);
-  const data = await buildListResponse(auth, 'scanning', limit, offset);
+  const filter = {
+    since: parseDateQuery(c.req.query('since'), 'since'),
+    until: parseDateQuery(c.req.query('until'), 'until'),
+  };
+  const rows = await emailRepository.listByUserStatus(auth.user.id, 'scanning', limit, offset, filter);
+  const data = await finalizeList(auth, rows);
   const body: ApiResponse<typeof data> = { success: true, data };
   return c.json(body);
 });
 
-// GET /api/emails/sent
+// GET /api/emails/sent  (optional `since` / `until` ISO 8601 date range)
 emailRoutes.get('/sent', async (c) => {
   const auth = c.get('auth');
   const limit = Number(c.req.query('limit') ?? 50);
   const offset = Number(c.req.query('offset') ?? 0);
-  const data = await buildListResponse(auth, 'sent', limit, offset);
+  const filter = {
+    since: parseDateQuery(c.req.query('since'), 'since'),
+    until: parseDateQuery(c.req.query('until'), 'until'),
+  };
+  const rows = await emailRepository.listByUserStatus(auth.user.id, 'sent', limit, offset, filter);
+  const data = await finalizeList(auth, rows);
   const body: ApiResponse<typeof data> = { success: true, data };
   return c.json(body);
 });
@@ -156,27 +191,92 @@ emailRoutes.get('/pending', async (c) => {
   }
   const limit = Number(c.req.query('limit') ?? 50);
   const offset = Number(c.req.query('offset') ?? 0);
-  const data = await buildListResponse(auth, 'pending', limit, offset);
+  const filter = {
+    since: parseDateQuery(c.req.query('since'), 'since'),
+    until: parseDateQuery(c.req.query('until'), 'until'),
+  };
+  const rows = await emailRepository.listByUserStatus(auth.user.id, 'pending', limit, offset, filter);
+  const data = await finalizeList(auth, rows);
   const body: ApiResponse<typeof data> = { success: true, data };
   return c.json(body);
 });
 
-// GET /api/emails/spam
+// GET /api/emails/spam  (optional `since` / `until` ISO 8601 date range)
 emailRoutes.get('/spam', async (c) => {
   const auth = c.get('auth');
   const limit = Number(c.req.query('limit') ?? 50);
   const offset = Number(c.req.query('offset') ?? 0);
-  const data = await buildListResponse(auth, 'spam', limit, offset);
+  const filter = {
+    since: parseDateQuery(c.req.query('since'), 'since'),
+    until: parseDateQuery(c.req.query('until'), 'until'),
+  };
+  const rows = await emailRepository.listByUserStatus(auth.user.id, 'spam', limit, offset, filter);
+  const data = await finalizeList(auth, rows);
   const body: ApiResponse<typeof data> = { success: true, data };
   return c.json(body);
 });
 
-// GET /api/emails/quarantine
+// GET /api/emails/quarantine  (optional `since` / `until` ISO 8601 date range)
 emailRoutes.get('/quarantine', async (c) => {
   const auth = c.get('auth');
   const limit = Number(c.req.query('limit') ?? 50);
   const offset = Number(c.req.query('offset') ?? 0);
-  const data = await buildListResponse(auth, 'quarantine', limit, offset);
+  const filter = {
+    since: parseDateQuery(c.req.query('since'), 'since'),
+    until: parseDateQuery(c.req.query('until'), 'until'),
+  };
+  const rows = await emailRepository.listByUserStatus(auth.user.id, 'quarantine', limit, offset, filter);
+  const data = await finalizeList(auth, rows);
+  const body: ApiResponse<typeof data> = { success: true, data };
+  return c.json(body);
+});
+
+// GET /api/emails/search
+//
+// Case-insensitive subject/body substring search across the caller's
+// mailbox, optionally scoped to a single `status` and/or narrowed by a
+// `since`/`until` received-at ISO 8601 date range. All filters combine
+// with AND; any filter may be omitted. Registered before `/:id` so the
+// literal `search` segment is not captured as an email id.
+//
+// Text matching uses SQL LIKE wildcards: `%` matches any sequence of
+// characters and `_` matches any single character. They are interpreted
+// as wildcards, not literals (e.g. `50%` also matches `500`). There is
+// no regex support.
+//
+// The same MCP safety rules as the status-bucket listings apply: for an
+// API-key (MCP) caller, unscanned emails are dropped and quarantined
+// (or scanner-failed) content is redacted — so a subject/body match
+// can never surface an unanalyzed prompt-injection payload.
+emailRoutes.get('/search', async (c) => {
+  const auth = c.get('auth');
+  const limit = Number(c.req.query('limit') ?? 50);
+  const offset = Number(c.req.query('offset') ?? 0);
+
+  const statusQuery = c.req.query('status');
+  let statuses: EmailStatus[] | undefined;
+  if (statusQuery !== undefined && statusQuery !== '') {
+    if (!isEmailStatus(statusQuery)) {
+      throw new HTTPException(400, {
+        message: `Invalid status filter: ${statusQuery}`,
+      });
+    }
+    statuses = [statusQuery];
+  }
+
+  const rows = await emailRepository.searchByUser(
+    auth.user.id,
+    {
+      statuses,
+      since: parseDateQuery(c.req.query('since'), 'since'),
+      until: parseDateQuery(c.req.query('until'), 'until'),
+      subjectLike: c.req.query('subject') ?? undefined,
+      bodyLike: c.req.query('body') ?? undefined,
+    },
+    limit,
+    offset,
+  );
+  const data = await finalizeList(auth, rows);
   const body: ApiResponse<typeof data> = { success: true, data };
   return c.json(body);
 });

@@ -43,6 +43,12 @@ export function createHttpApp(store: OAuthStore) {
     }),
   );
 
+  const verificationToken = process.env.OPENAI_DOMAIN_VERIFICATION_TOKEN;
+  app.get('/.well-known/openai-apps', (_req, res) => {
+    if (!verificationToken) return res.sendStatus(404);
+    return res.type('text/plain').send(verificationToken);
+  });
+
   // Protected resource metadata (tells clients where the authorization server is)
   const resourceMetadataUrl = new URL('/.well-known/oauth-protected-resource/mcp', BASE_URL).href;
 

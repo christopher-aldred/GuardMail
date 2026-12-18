@@ -1,6 +1,7 @@
 import { useState, type ChangeEvent, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api';
+import { useT } from '../i18n';
 
 interface PendingAttachment {
   filename: string;
@@ -33,6 +34,7 @@ function readFileAsBase64(file: File): Promise<string> {
 
 export function ComposeForm() {
   const navigate = useNavigate();
+  const t = useT();
   const [to, setTo] = useState('');
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
@@ -46,7 +48,7 @@ export function ComposeForm() {
     const added: PendingAttachment[] = [];
     for (const file of files) {
       if (file.size > MAX_ATTACHMENT_BYTES) {
-        setError(`"${file.name}" exceeds the ${MAX_ATTACHMENT_MB} MB attachment limit`);
+        setError(`"${file.name}" ${t('compose.attachmentLimit', { mb: MAX_ATTACHMENT_MB })}`);
         continue;
       }
       try {
@@ -58,7 +60,7 @@ export function ComposeForm() {
           content,
         });
       } catch (err) {
-        setError(`Could not read "${file.name}": ${err instanceof Error ? err.message : 'unknown error'}`);
+        setError(`${t('compose.couldNotRead')} "${file.name}": ${err instanceof Error ? err.message : t('email.unknown')}`);
       }
     }
     setAttachments((prev) => [...prev, ...added]);
@@ -84,7 +86,7 @@ export function ComposeForm() {
       });
       navigate('/app/sent');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to send');
+      setError(err instanceof Error ? err.message : t('compose.failedToSend'));
     } finally {
       setSending(false);
     }
@@ -92,32 +94,32 @@ export function ComposeForm() {
 
   return (
     <form onSubmit={submit} className="max-w-2xl mx-auto p-4 md:p-6 space-y-4">
-      <h1 className="text-xl font-bold text-gray-100">✏️ Compose</h1>
+      <h1 className="text-xl font-bold text-gray-100">{t('compose.title')}</h1>
       {error && <p className="text-red-400 text-sm bg-red-950/50 rounded-lg px-3 py-2">{error}</p>}
       <input
         className="w-full bg-gray-800/50 border border-gray-700/50 rounded-lg px-3 py-2.5 text-gray-100 placeholder-gray-500 focus:border-blue-500 focus:outline-none"
-        placeholder="To (comma-separated emails)"
+        placeholder={t('compose.to')}
         value={to}
         onChange={(e) => setTo(e.target.value)}
         required
       />
       <input
         className="w-full bg-gray-800/50 border border-gray-700/50 rounded-lg px-3 py-2.5 text-gray-100 placeholder-gray-500 focus:border-blue-500 focus:outline-none"
-        placeholder="Subject"
+        placeholder={t('compose.subject')}
         value={subject}
         onChange={(e) => setSubject(e.target.value)}
         required
       />
       <textarea
         className="w-full bg-gray-800/50 border border-gray-700/50 rounded-lg px-3 py-2.5 h-48 text-gray-100 placeholder-gray-500 focus:border-blue-500 focus:outline-none resize-none"
-        placeholder="Body"
+        placeholder={t('compose.body')}
         value={body}
         onChange={(e) => setBody(e.target.value)}
         required
       />
       <div className="space-y-2">
         <label className="block text-sm text-gray-400">
-          Attachments
+          {t('compose.attachments')}
           <input
             type="file"
             multiple
@@ -140,7 +142,7 @@ export function ComposeForm() {
                   type="button"
                   onClick={() => removeAttachment(i)}
                   className="text-red-400 hover:text-red-300 ml-2"
-                  aria-label={`Remove ${a.filename}`}
+                  aria-label={`${t('compose.remove')} ${a.filename}`}
                 >
                   ✕
                 </button>
@@ -154,7 +156,7 @@ export function ComposeForm() {
         disabled={sending}
         className="rounded-lg bg-blue-600 px-6 py-2.5 text-white hover:bg-blue-700 font-medium disabled:opacity-50 transition"
       >
-        {sending ? 'Sending…' : 'Send'}
+        {sending ? t('compose.sending') : t('compose.send')}
       </button>
     </form>
   );

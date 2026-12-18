@@ -1,16 +1,26 @@
 import { useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../auth/AuthContext';
+import { useT } from '../i18n';
 import { PublicNav } from '../components/PublicNav';
+import { useSeo } from "../hooks/useSeo";
 import { useAuthRedirect } from '../hooks/useAuthRedirect';
 
 export function LoginPage() {
   const { user, login } = useAuth();
+  const t = useT();
   const { tier, tierCard } = useAuthRedirect(user?.id);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  useSeo({
+    title: "Log In to Guard Mail — Secure AI Agent Email | Guard Mail",
+    description:
+      "Log in to your Guard Mail account to access your secure, LLM-Guard-scanned AI agent inbox, quarantine, spam settings, API keys, and MCP server.",
+    path: "/login",
+  });
 
   if (user) return <p role="status" className="p-6 text-center">Redirecting…</p>;
 
@@ -21,7 +31,7 @@ export function LoginPage() {
     try {
       await login(username, password);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Login failed');
+      setError(err instanceof Error ? err.message : t('auth.loginFailed'));
     } finally {
       setLoading(false);
     }
@@ -35,11 +45,11 @@ export function LoginPage() {
         <div className="flex items-center justify-center px-4 py-12">
         <div className="w-full max-w-sm">
         <form onSubmit={submit} className="bg-gray-800/50 border border-gray-700/50 rounded-xl p-6 space-y-4">
-          <h1 className="text-xl font-bold text-center">Log in</h1>
+          <h1 className="text-xl font-bold text-center">{t('auth.loginTitle')}</h1>
           {error && <p className="text-red-400 text-sm bg-red-950/50 rounded-lg px-3 py-2">{error}</p>}
           <input
             className="w-full bg-gray-900 border border-gray-700 rounded-lg px-3 py-2.5 text-gray-100 placeholder-gray-500 focus:border-blue-500 focus:outline-none"
-            placeholder="Username or email"
+            placeholder={t('auth.usernameOrEmail')}
             value={username}
             onChange={(e) => setUsername(e.target.value)}
             required
@@ -47,7 +57,7 @@ export function LoginPage() {
           <input
             className="w-full bg-gray-900 border border-gray-700 rounded-lg px-3 py-2.5 text-gray-100 placeholder-gray-500 focus:border-blue-500 focus:outline-none"
             type="password"
-            placeholder="Password"
+            placeholder={t('auth.password')}
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             required
@@ -57,13 +67,13 @@ export function LoginPage() {
             type="submit"
             disabled={loading}
           >
-            {loading ? 'Logging in…' : 'Log in'}
+            {loading ? t('auth.loggingIn') : t('auth.loginTitle')}
           </button>
           <div className="flex items-center justify-between text-sm">
-            <Link to="/forgot-password" className="text-blue-400 hover:underline">Forgot password?</Link>
+            <Link to="/forgot-password" className="text-blue-400 hover:underline">{t('auth.forgotPassword')}</Link>
             <span className="text-gray-400">
-              No account?{' '}
-              <Link to={tierCard ? `/register?tier=${tier}` : '/register'} className="text-blue-400 hover:underline">Register</Link>
+              {t('auth.noAccount')}{' '}
+              <Link to={tierCard ? `/register?tier=${tier}` : '/register'} className="text-blue-400 hover:underline">{t('auth.register')}</Link>
             </span>
           </div>
         </form>

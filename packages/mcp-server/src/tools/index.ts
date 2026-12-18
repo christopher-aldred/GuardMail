@@ -33,6 +33,14 @@ export interface ToolDef {
   name: string;
   title?: string;
   description: string;
+  /**
+   * Human-readable justification for *why* this tool needs the access it
+   * has, submitted to the ChatGPT app directory's "Tool justifications"
+   * field. Reviewers compare this against the tool's actual behavior
+   * during testing — a mismatch requires a code fix + redeploy before
+   * re-scanning, so keep it accurate.
+   */
+  justification?: string;
   inputSchema: Record<string, unknown>; // JSON Schema
   outputSchema?: Record<string, unknown>; // JSON Schema (object)
   annotations?: ToolAnnotations;
@@ -155,6 +163,37 @@ const listSchema = z.object({
   limit: z.number().int().min(1).max(200).optional(),
   offset: z.number().int().min(0).optional(),
 });
+
+/**
+ * Input schema for `search_emails`. Case-insensitive subject/body
+ * substring search across the caller's mailbox, optionally scoped to a
+ * single status folder and/or narrowed by a received-at ISO 8601 date
+ * range. At least one of `subject` / `body` / `since` / `until` is
+ * required so the tool is never invoked as an unfiltered dump (use the
+ * `list_*` tools for plain pagination). `status` is a scoping modifier,
+ * not a search criterion on its own.
+ *
+ * Text matching uses SQL LIKE wildcards: `%` matches any sequence of
+ * characters and `_` matches any single character. They are interpreted
+ * as wildcards, not literals (e.g. `50%` also matches `500`). There is
+ * no regex support.
+ */
+const searchSchema = z
+  .object({
+    status: z
+      .enum(['inbox', 'spam', 'quarantine', 'sent', 'draft', 'pending', 'scanning'])
+      .optional(),
+    subject: z.string().min(1).max(500).optional(),
+    body: z.string().min(1).max(2000).optional(),
+    since: z.string().datetime().optional(),
+    until: z.string().datetime().optional(),
+    limit: z.number().int().min(1).max(200).optional(),
+    offset: z.number().int().min(0).optional(),
+  })
+  .refine((v) => Boolean(v.subject || v.body || v.since || v.until), {
+    message:
+      'Provide at least one search criterion: subject, body, since, or until.',
+  });
 
 const getEmailSchema = z.object({ emailId: z.string().uuid() });
 
@@ -517,6 +556,11 @@ export const tools: ToolDef[] = [
   {
     name: 'register_user',
     title: 'Register User',
+    justification:
+      'Creates a new account so the agent can provision a mailbox and API ' +
+      'key for the user. This is a one-time setup action scoped to signup; ' +
+      'no existing user data is read or modified. The returned API key is ' +
+      'the credential the agent uses for all subsequent calls.',
     description: 'Register a new Guardmail user and provision a custom email address.',
     inputSchema: {
       type: 'object',
@@ -553,6 +597,12 @@ export const tools: ToolDef[] = [
   {
     name: 'send_email',
     title: 'Send Email',
+    justification:
+      'Sends outbound email on behalf of the authenticated user. Requires ' +
+      'write access to the outbound pipeline. Every message and its ' +
+      'attachments are scanned by LLM Guard and ClamAV before delivery; ' +
+      'malware is quarantined and never sent. No other user\'s data is ' +
+      'reachable — the call is scoped to the authenticated API key.',
     description: 'Send an email from the user\'s custom Guardmail address with automatic LLM Guard and ClamAV attachment scanning.',
     inputSchema: {
       type: 'object',
@@ -627,6 +677,12 @@ export const tools: ToolDef[] = [
   {
     name: 'list_inbox',
     title: 'List Inbox',
+    justification:
+      'Reads the authenticated user\'s inbox list with security scan ' +
+      'metadata. Read-only; no data is modified. Emails whose security ' +
+      'scan has not completed are withheld, and quarantined content is ' +
+      'redacted so prompt-injection payloads cannot reach the agent\'s ' +
+      'context window.',
     description: 'List inbox emails with security scan results.',
     inputSchema: {
       type: 'object',
@@ -660,6 +716,10 @@ export const tools: ToolDef[] = [
   {
     name: 'list_spam',
     title: 'List Spam',
+    justification:
+      'Reads the authenticated user\'s spam folder. Read-only. Lets the ' +
+      'agent report on or help the user triage mail the spam filter ' +
+      'misclassified. Same withholding/redaction rules as list_inbox.',
     description: 'List emails flagged as spam by the spam filter.',
     inputSchema: {
       type: 'object',
@@ -693,6 +753,11 @@ export const tools: ToolDef[] = [
   {
     name: 'list_quarantine',
     title: 'List Quarantine',
+    justification:
+      'Reads emails quarantined by LLM Guard or ClamAV. Read-only. ' +
+      'Quarantined subject/body content is redacted so the original ' +
+      'prompt-injection or malware payload never reaches the agent; only ' +
+      'metadata and scan verdicts are exposed.',
     description: 'List emails quarantined by LLM Guard or ClamAV.',
     inputSchema: {
       type: 'object',
@@ -724,8 +789,119 @@ export const tools: ToolDef[] = [
     ),
   },
   {
+    name: 'search_emails',
+    title: 'Search Emails',
+    justification:
+      'Reads emails matching a case-insensitive subject/body substring ' +
+      'and/or a received-at date range, optionally scoped to a single ' +
+      'folder. Read-only; no data is modified. Same defense-in-depth ' +
+      'safety as the list tools: emails whose security scan has not ' +
+      'completed are withheld, and quarantined (or scanner-failed) content ' +
+      'is redacted so a matched prompt-injection payload can never reach ' +
+      'the agent\'s context window. Scoped to the authenticated API key ' +
+      'only — no other user\'s mail is reachable.',
+    description:
+      'Search the authenticated user\'s mailbox by subject and/or body ' +
+      'text, optionally narrowed by a received-at date range and/or a ' +
+      'status folder. Provide at least one of subject, body, since, or ' +
+      'until. All filters combine with AND; matches are case-insensitive. ' +
+      'Text matching uses SQL LIKE wildcards: `%` matches any sequence of ' +
+      'characters and `_` matches any single character. These are ' +
+      'interpreted as wildcards, not literals — e.g. `50%` also matches ' +
+      '`500`, and `order_7` also matches `orderx7`. There is no regex ' +
+      'support. Results are newest-first and paginated, with the same ' +
+      'security scan metadata and MCP redaction rules as list_inbox.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        status: {
+          type: 'string',
+          enum: ['inbox', 'spam', 'quarantine', 'sent', 'draft', 'pending', 'scanning'],
+          description:
+            'Restrict the search to a single mailbox folder. Omit to search across all folders.',
+        },
+        subject: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 500,
+          description:
+            'Case-insensitive substring to match against the email subject. ' +
+            'Uses SQL LIKE wildcards: `%` matches any sequence of characters ' +
+            'and `_` matches any single character. These are interpreted as ' +
+            'wildcards, not literals (e.g. `50%` also matches `500`). ' +
+            'No regex support.',
+        },
+        body: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 2000,
+          description:
+            'Case-insensitive substring to match against the plaintext email body. ' +
+            'Uses SQL LIKE wildcards: `%` matches any sequence of characters ' +
+            'and `_` matches any single character. These are interpreted as ' +
+            'wildcards, not literals (e.g. `order_7` also matches `orderx7`). ' +
+            'No regex support.',
+        },
+        since: {
+          type: 'string',
+          format: 'date-time',
+          description: 'ISO 8601 timestamp — only emails received at or after this time.',
+        },
+        until: {
+          type: 'string',
+          format: 'date-time',
+          description: 'ISO 8601 timestamp — only emails received at or before this time.',
+        },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 200,
+          description: 'Maximum number of emails to return (default 50, max 200).',
+        },
+        offset: {
+          type: 'integer',
+          minimum: 0,
+          description: 'Number of emails to skip for pagination (default 0).',
+        },
+      },
+      description:
+        'At least one of subject, body, since, or until is required. ' +
+        'status is a scoping modifier and does not by itself satisfy the requirement. ' +
+        'Text matching uses SQL LIKE wildcards: `%` matches any sequence of ' +
+        'characters and `_` matches any single character (not literal). No regex support.',
+    },
+    outputSchema: listOutputSchema,
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    handler: wrap(searchSchema, async (c, i) =>
+      redactQuarantinedList(
+        filterUnscannedList(
+          await c.searchEmails({
+            status: i.status,
+            subject: i.subject,
+            body: i.body,
+            since: i.since,
+            until: i.until,
+            limit: i.limit ?? 50,
+            offset: i.offset ?? 0,
+          }),
+        ),
+      ),
+    ),
+  },
+  {
     name: 'get_email',
     title: 'Get Email',
+    justification:
+      'Reads a single email\'s full details including the complete ' +
+      'security scan report. Read-only. Unscanned emails are withheld ' +
+      '(the call errors asking the agent to retry), and any email with a ' +
+      'security-scanner failure stays redacted even after a manual move ' +
+      'to inbox.',
     description: 'Get full email details including the complete security scan report.',
     inputSchema: {
       type: 'object',
@@ -781,6 +957,12 @@ export const tools: ToolDef[] = [
   {
     name: 'move_to_inbox',
     title: 'Move Email to Inbox',
+    justification:
+      'Moves a quarantined or spam email back to the inbox at the user\'s ' +
+      'explicit request. Write action but idempotent (repeated calls are ' +
+      'safe). Only emails in "quarantine" or "spam" can be moved. ' +
+      'Original scan results are preserved and flagged content stays ' +
+      'redacted for MCP consumers after the move.',
     description:
       'Manually move a quarantined or spam email back into the inbox. Use this when a user confirms an email was quarantined or flagged as spam in error and wants to retrieve it. ' +
       'The original security scan results are preserved — if LLM Guard or ClamAV flagged the email, its content stays redacted for MCP consumers after the move, ' +
@@ -808,6 +990,11 @@ export const tools: ToolDef[] = [
   {
     name: 'update_spam_settings',
     title: 'Update Spam Settings',
+    justification:
+      'Updates the authenticated user\'s own spam filter configuration ' +
+      '(sensitivity, allow/block lists, keyword rules). Write action, ' +
+      'idempotent, scoped to the caller\'s own settings only — it cannot ' +
+      'affect any other account.',
     description: 'Update the user\'s spam filter configuration (rules, allow/block lists, sensitivity).',
     inputSchema: {
       type: 'object',
@@ -878,6 +1065,11 @@ export const tools: ToolDef[] = [
   {
     name: 'update_security_settings',
     title: 'Update Security Settings',
+    justification:
+      'Toggles outbound LLM Guard scanning for the authenticated user. ' +
+      'Write action, idempotent, scoped to the caller\'s own security ' +
+      'preference. Inbound scanning is always on regardless of this ' +
+      'setting, so disabling outbound never weakens inbound protection.',
     description:
       'Update the user\u2019s security settings. Currently controls whether outbound (sent) emails are scanned by LLM Guard for prompt injection and toxicity before delivery. Inbound scanning is always on regardless of this setting.',
     inputSchema: {
@@ -903,6 +1095,11 @@ export const tools: ToolDef[] = [
   {
     name: 'get_quota',
     title: 'Get Quota & Tier',
+    justification:
+      'Reads the authenticated user\'s subscription tier and email quota ' +
+      'usage. Read-only. Lets the agent check remaining quota before ' +
+      'sending and inform the user about their plan or email-verification ' +
+      'status. No write or destructive capability.',
     description:
       'Get the authenticated user\u2019s subscription tier and email quota usage: monthly/daily limits, ' +
       'how many emails (sent + received) have been used this month and today, and whether the account email is verified. ' +
@@ -925,6 +1122,12 @@ export const tools: ToolDef[] = [
   {
     name: 'get_attachment_url',
     title: 'Get Attachment Download URL',
+    justification:
+      'Mints a short-lived signed download URL for an attachment the ' +
+      'caller already owns. Read-only. The URL expires after a few ' +
+      'minutes and requires no auth header, but attachments flagged as ' +
+      'malware by ClamAV are removed at scan time and can never be ' +
+      'downloaded. No other user\'s attachments are reachable.',
     description:
       'Mint a short-lived signed download URL for an attachment on an email the caller owns. ' +
       'Use this to fetch attachment bytes (e.g. to read a document or image the user sent/received). ' +
